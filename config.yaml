@@ -65,61 +65,66 @@ models:
   embedding: "openai/text-embedding-3-large" # any model id accepted by the embedding provider
   agents:
     planning-coordinator-draft-query-plan:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high" # high | minimal | low | medium | high | xhigh
     execution-coordinator-answer-step:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     execution-coordinator-replan:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     execution-coordinator-align-schema:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     execution-coordinator-world-knowledge-stop:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     execution-coordinator-result-producer:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     discovery-data-agent-schema-description:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     discovery-data-agent-relevance:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     execution-data-agent-query:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       # reasoning_effort=high: streaming tests showed the first-turn generation is fast
       # (~0.5s) even with thinking enabled, so high reasoning is fine. Endpoint hangs are
       # intermittent (server-side under load) and are handled by the retry-with-backoff on
       # the discarded real call, not by disabling reasoning.
       reasoning_effort: "high"
     discovery-baseline-filter:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     discovery-embedding-boundary-finder:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     discovery-iterative-embedding-filter-agent-relevance:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     discovery-iterative-embedding-filter-query-completeness:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     discovery-iterative-embedding-filter-decomposer:
-      model: "openrouter/deepseek/deepseek-v4.1-flash-1017"
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
   costs:
     "openai/text-embedding-3-large":   # USD per 1M tokens
       embedding: 0.13
     "openrouter/deepseek/deepseek-v4.1-flash-1017":
-      input: 0.14
-      cached_input: 0.014
-      cache_write: 0.14
-      output: 0.28
+      input: 0.036
+      cached_input: null
+      cache_write: null
+      output: 0.50
     "openrouter/deepseek/deepseek-v4-flash-0731":
       input: 0.14
       cached_input: 0.014
       cache_write: 0.14
       output: 0.28
+    "openrouter/anthropic/claude-opus-5.5":
+      input: 4.00
+      cached_input: null
+      cache_write: null
+      output: 20.00

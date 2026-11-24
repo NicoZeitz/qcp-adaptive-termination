@@ -41,6 +41,13 @@ def _find_first_valid_json(text: str) -> str | None:
             pos = idx + 1
 
 
+def _decoded_headers(headers: httpx.Headers) -> httpx.Headers:
+    """Drop encoding/length headers that no longer describe the already-decoded, rewritten body."""
+    cleaned = httpx.Headers(headers)
+    for name in ("content-encoding", "content-length", "transfer-encoding"):
+        cleaned.pop(name, None)
+    return cleaned
+
 def get_multi_provider() -> MultiProvider:
     """Return the lazily-initialized MultiProvider."""
     global _multi_provider
@@ -76,7 +83,7 @@ class _vLlmTransport(AsyncBaseTransport):
 
         return Response(
             status_code=response.status_code,
-            headers=response.headers,
+            headers=_decoded_headers(response.headers),
             content=content,
             request=request,
             extensions=response.extensions,
@@ -168,7 +175,7 @@ class _OpenRouterTransport(AsyncBaseTransport):
             content = self._modify_response_content(response.json())
             return Response(
                 status_code=response.status_code,
-                headers=response.headers,
+                headers=_decoded_headers(response.headers),
                 content=content,
                 request=request,
                 extensions=response.extensions,
