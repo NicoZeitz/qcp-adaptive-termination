@@ -227,6 +227,14 @@ gerenderten User-Prompt. Das Reasoning stammt unverändert aus der tatsächlich
 gelieferten SDK-Konversation, auch bei Cache-Treffern. Fehlt lesbares Reasoning,
 bleibt dieser Wert leer (`null`); es wird keine Erklärung erzeugt.
 
+Jede Boundary-Entscheidung enthält außerdem `relevance_ground_truth`. Die
+Referenz stammt aus `extra.relevant_data_agents` der ursprünglichen Input-Query:
+`true` für dort aufgeführte Agenten, `false` für andere Agenten. Fehlt die
+Referenzliste, ist der Wert `null`; eine ausdrücklich leere Liste ergibt
+`false`. Diese Annotation gilt auch für Subquery-Fenster und Cache-Treffer,
+beschreibt aber die Relevanz zur ursprünglichen Query. Sie wird ausschließlich
+für das Logging verwendet und fließt nicht in LLM-Prompts oder Cache-Keys ein.
+
 Runde, Query und Erweiterung werden über die Dateinamen und Query-IDs verbunden.
 `wK` bezeichnet den Window-Index: `w0` ist das anfängliche Fenster, `w1` das
 erste erweiterte Fenster und so weiter.
@@ -258,11 +266,14 @@ klaren Fehlermeldung ab.
 
 ## Verifikation
 
-Alle zwölf Tests der Testsuite bestehen. Die neue Discovery-Abdeckung prüft
+Alle 16 Tests der Testsuite bestehen. Die Testsuite prüft
 Mehrfachrunden, Fenstererweiterungen, Gruppierung, Query-Zuordnung, Decomposer,
 Schema-Beschreibungen, alte Cache-Payloads ohne Cache-Hit-Feld sowie den Abbruch
 bei fehlenden/doppelten/unbekannten Rängen und die Beendigung paralleler Calls.
 Lint- und Typprüfung für die geänderten Module bestehen ebenfalls.
+Zusätzliche Tests prüfen die Ground-Truth-Zuordnung aus dem normalen Inputpfad,
+fehlende gegenüber leeren Referenzlisten und geänderte Labels bei vollständig
+gecachten LLM-Ergebnissen.
 
 - Ein mehrteiliger Discovery-Lauf lässt sich anhand der JSON-Dateien über
   Runden, Queries, Fenstererweiterungen, Kandidaten und finale Agenten verfolgen.

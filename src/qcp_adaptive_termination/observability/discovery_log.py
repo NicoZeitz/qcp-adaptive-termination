@@ -44,6 +44,7 @@ class DiscoveryLog:
     """One discovery invocation, with grouped agent records and a compact overview."""
 
     output_dir: Path | None
+    relevant_agents: frozenset[str] | None = None
     relevance: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
     schema_descriptions: list[dict[str, Any]] = field(default_factory=list)
     summary: dict[str, Any] = field(default_factory=lambda: {"rounds": [], "final_agents": [], "stop_reason": None})
@@ -91,7 +92,14 @@ class DiscoveryLog:
         decisions = []
         for decision in result.output.decisions:
             name = rank_to_agent.get(decision.rank)
-            entry = {"rank": decision.rank, "agent_name": name, "is_relevant": decision.is_relevant}
+            entry = {
+                "rank": decision.rank,
+                "agent_name": name,
+                "is_relevant": decision.is_relevant,
+                "relevance_ground_truth": (
+                    name in self.relevant_agents if self.relevant_agents is not None and name is not None else None
+                ),
+            }
             if name in selected:
                 entry["already_confirmed"] = True
             if decision.rank in previous and previous[decision.rank] != decision.is_relevant:
@@ -145,6 +153,7 @@ class DiscoveryLog:
 
 
 _current_log: ContextVar[DiscoveryLog | None] = ContextVar("discovery_log", default=None)
+_ground_truth: ContextVar[frozenset[str] | None] = ContextVar("discovery_ground_truth", default=None)
 
 
 def get_log() -> DiscoveryLog | None:
@@ -152,10 +161,22 @@ def get_log() -> DiscoveryLog | None:
 
 
 @contextmanager
+def relevance_ground_truth_context(extra: Mapping[str, Any] | None):
+    """Scope reference labels for the original query to one discovery run."""
+    names = extra.get("relevant_data_agents") if extra is not None else None
+    relevant = frozenset(names) if isinstance(names, list) and all(isinstance(name, str) for name in names) else None
+    token = _ground_truth.set(relevant)
+    try:
+        yield
+    finally:
+        _ground_truth.reset(token)
+
+
+@contextmanager
 def discovery_logging():
     from qcp_adaptive_termination.observability.context import get_output_dir
 
-    log = DiscoveryLog(get_output_dir())
+    log = DiscoveryLog(get_output_dir(), relevant_agents=_ground_truth.get())
     token = _current_log.set(log)
     try:
         yield log

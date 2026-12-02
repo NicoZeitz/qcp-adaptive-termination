@@ -19,6 +19,11 @@ A **Data agent** accepted by the individual relevance check as able to contribut
 to the original query through at least one matched search query.
 _Avoid_: Boundary candidate
 
+**Relevance ground truth**:
+The reference set of **Data agents** known to contribute to the original query,
+used to evaluate discovery decisions.
+_Avoid_: Model relevance decision
+
 **Discovery round**:
 An iteration that searches for data relevant to the current queries and, when
 candidates exist, checks their individual relevance and the resulting coverage.

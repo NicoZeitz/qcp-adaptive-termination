@@ -15,8 +15,10 @@ from qcp_adaptive_termination.agent_registry import utils as registry_utils
 from qcp_adaptive_termination.database import MSchema
 from qcp_adaptive_termination.llm import runner
 from qcp_adaptive_termination.models import AgentRole, CacheMode, Config, DataAgent
+from qcp_adaptive_termination.models.stages import Stage
 from qcp_adaptive_termination.observability import context
-from qcp_adaptive_termination.stages.discovery import discovery_filter, filter_relevant_agents
+from qcp_adaptive_termination.pipeline import run_stages
+from qcp_adaptive_termination.stages.discovery import discovery_filter
 
 
 @pytest.fixture
@@ -103,8 +105,21 @@ def discovery_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(runner.Runner, "run", sdk_run)
     monkeypatch.setattr(runner.model_provider, "get_multi_provider", lambda: None)
 
-    def run(output_dir, mode=CacheMode.READ_AND_WRITE, on_failure=None):
+    def run(output_dir, mode=CacheMode.READ_AND_WRITE, on_failure=None, extra=None):
         registry_utils.load_registry_data.cache_clear()
+        input_file = tmp_path / f"{output_dir.name}.json"
+        input_file.write_text(
+            json.dumps(
+                {
+                    "value": {
+                        "__type__": "CollaborativeQueryAnswering",
+                        "query": "original",
+                        "data_agents": [a.model_dump() for a in agents],
+                    },
+                    "extra": extra,
+                }
+            )
+        )
 
         async def execute():
             with (
@@ -113,7 +128,7 @@ def discovery_environment(monkeypatch, tmp_path):
                 context.logging_context(output_dir),
             ):
                 try:
-                    return await filter_relevant_agents("original", agents)
+                    return await run_stages(input_file, start_stage=Stage.DISCOVERY, end_stage=Stage.DISCOVERY)
                 except ModelBehaviorError:
                     if on_failure is not None:
                         on_failure()
@@ -202,7 +217,8 @@ def test_rounds_windows_grouped_agents_and_legacy_cache_replay(discovery_environ
     for path in (tmp_path / "cache").glob("*.pkl"):
         with path.open("rb") as file:
             cached = pickle.load(file)
-        del cached.cache_hit
+        if isinstance(cached, runner.AgentRunResult):
+            del cached.cache_hit
         with path.open("wb") as file:
             pickle.dump(cached, file)
 
@@ -281,3 +297,36 @@ def test_invalid_parallel_boundary_cancels_other_calls_before_returning(discover
     assert "boundary_r1_q1_w0.json" not in records
     assert "relevance_r1.json" not in records
     assert calls.count(AgentRole.DISCOVERY_ITERATIVE_EMBEDDING_FILTER_AGENT_RELEVANCE) == 1
+
+
+def test_boundary_ground_truth_uses_original_query_metadata_without_changing_cache(discovery_environment, tmp_path):
+    run, calls, _ = discovery_environment
+    run(tmp_path / "first", extra={"relevant_data_agents": ["A1", "A3"]})
+    records = _records(tmp_path / "first")
+    first_window = records["boundary_r0_q0_w0.json"]["decisions"]
+    assert [(entry["agent_name"], entry["relevance_ground_truth"]) for entry in first_window] == [
+        ("A1", True),
+        ("A2", False),
+    ]
+    expanded = records["boundary_r0_q0_w1.json"]["decisions"]
+    assert expanded[1]["agent_name"] == "A3"
+    assert expanded[1]["is_relevant"] is False
+    assert expanded[1]["relevance_ground_truth"] is True
+
+    previous_calls = len(calls)
+    run(tmp_path / "replay", CacheMode.READ_ONLY_THROW_ON_MISS, extra={"relevant_data_agents": ["A2"]})
+    assert len(calls) == previous_calls
+    replay = _records(tmp_path / "replay")["boundary_r0_q0_w0.json"]
+    assert replay["cache_hit"] is True
+    assert [(entry["is_relevant"], entry["relevance_ground_truth"]) for entry in replay["decisions"]] == [
+        (True, False),
+        (False, True),
+    ]
+
+
+@pytest.mark.parametrize("extra,expected", [(None, None), ({}, None), ({"relevant_data_agents": []}, False)])
+def test_missing_ground_truth_is_distinct_from_empty_reference_set(discovery_environment, tmp_path, extra, expected):
+    run, _, _ = discovery_environment
+    run(tmp_path / "output", extra=extra)
+    entries = _records(tmp_path / "output")["boundary_r0_q0_w0.json"]["decisions"]
+    assert all(entry["relevance_ground_truth"] is expected for entry in entries)
