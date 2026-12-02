@@ -79,6 +79,11 @@ class DiscoveryLog:
         self.confirmed(agent_names)
         self.summary["stop_reason"] = reason
 
+    def ground_truth(self, agent_name: str | None) -> bool | None:
+        if self.relevant_agents is None or agent_name is None:
+            return None
+        return agent_name in self.relevant_agents
+
     def boundary(
         self,
         round_idx: int,
@@ -97,9 +102,7 @@ class DiscoveryLog:
                 "rank": decision.rank,
                 "agent_name": name,
                 "is_relevant": decision.is_relevant,
-                "relevance_ground_truth": (
-                    name in self.relevant_agents if self.relevant_agents is not None and name is not None else None
-                ),
+                "relevance_ground_truth": self.ground_truth(name),
             }
             if name in selected:
                 entry["already_confirmed"] = True
@@ -122,6 +125,7 @@ class DiscoveryLog:
             {
                 "agent_name": agent_name,
                 "query_ids": query_ids,
+                "relevance_ground_truth": self.ground_truth(agent_name),
                 **data,
                 **result.output.model_dump(mode="json"),
             }

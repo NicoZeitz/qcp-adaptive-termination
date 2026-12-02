@@ -206,7 +206,7 @@ end of discovery.
 | File | Grouping | Content |
 | --- | --- | --- |
 | `boundary_rN_qM_wK.json` | One boundary call | User prompt, ranks/agent names/decisions, reasoning, cache-hit status, `expand_to_rank`, and actual filter handling where it differs from the response |
-| `relevance_rN.json` | All individual checks in a round | Per agent: name, query IDs, cache-hit status, reasoning, `is_relevant`, `covered_aspects`, and `missing_aspects` |
+| `relevance_rN.json` | All individual checks in a round | Per agent: name, query IDs, cache-hit status, reasoning, `is_relevant`, `relevance_ground_truth`, `covered_aspects`, and `missing_aspects` |
 | `completeness_rN.json` | One completeness check | User prompt, cache-hit status, reasoning, `is_complete`, `data_not_available`, and `queries` |
 | `decomposer_rN.json` | One decomposer call | User prompt, cache-hit status, reasoning, and `queries` |
 | `schema_descriptions.json` | All schema-description calls | Per agent: name, cache-hit status, reasoning, and generated descriptions |
@@ -219,7 +219,7 @@ object with `user` for each agent. Agent entries are stored separately under
 the actual SDK conversation, including on cache hits. If no readable reasoning
 was supplied, the value is empty (`null`); no explanation is generated.
 
-Each boundary decision also contains `relevance_ground_truth`. The reference
+Each boundary and individual relevance decision contains `relevance_ground_truth`. The reference
 comes from `extra.relevant_data_agents` in the original input query: `true` for
 listed agents and `false` for other agents. If the reference list is missing,
 the value is `null`; an explicitly empty list produces `false`. This annotation

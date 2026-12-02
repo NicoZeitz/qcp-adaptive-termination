@@ -207,6 +207,7 @@ def test_rounds_windows_grouped_agents_and_legacy_cache_replay(discovery_environ
             "cache_hit",
             "reasoning",
             "is_relevant",
+            "relevance_ground_truth",
             "covered_aspects",
             "missing_aspects",
         }
@@ -319,7 +320,7 @@ def test_invalid_parallel_boundary_cancels_other_calls_before_returning(discover
     assert calls.count(AgentRole.DISCOVERY_ITERATIVE_EMBEDDING_FILTER_AGENT_RELEVANCE) == 1
 
 
-def test_boundary_ground_truth_uses_original_query_metadata_without_changing_cache(discovery_environment, tmp_path):
+def test_ground_truth_uses_original_query_metadata_without_changing_cache(discovery_environment, tmp_path):
     run, calls, _ = discovery_environment
     run(tmp_path / "first", extra={"relevant_data_agents": ["A1", "A3"]})
     records = _records(tmp_path / "first")
@@ -332,6 +333,13 @@ def test_boundary_ground_truth_uses_original_query_metadata_without_changing_cac
     assert expanded[1]["agent_name"] == "A3"
     assert expanded[1]["is_relevant"] is False
     assert expanded[1]["relevance_ground_truth"] is True
+    assert records["relevance_r0.json"]["agents"][0]["relevance_ground_truth"] is True
+    assert [
+        (entry["agent_name"], entry["relevance_ground_truth"]) for entry in records["relevance_r1.json"]["agents"]
+    ] == [
+        ("A2", False),
+        ("A3", True),
+    ]
 
     previous_calls = len(calls)
     run(tmp_path / "replay", CacheMode.READ_ONLY_THROW_ON_MISS, extra={"relevant_data_agents": ["A2"]})
@@ -342,6 +350,12 @@ def test_boundary_ground_truth_uses_original_query_metadata_without_changing_cac
         (True, False),
         (False, True),
     ]
+    relevance = _records(tmp_path / "replay")["relevance_r1.json"]["agents"]
+    assert all(entry["cache_hit"] is True for entry in relevance)
+    assert [(entry["agent_name"], entry["relevance_ground_truth"]) for entry in relevance] == [
+        ("A2", True),
+        ("A3", False),
+    ]
 
 
 @pytest.mark.parametrize("extra,expected", [(None, None), ({}, None), ({"relevant_data_agents": []}, False)])
@@ -350,6 +364,8 @@ def test_missing_ground_truth_is_distinct_from_empty_reference_set(discovery_env
     run(tmp_path / "output", extra=extra)
     entries = _records(tmp_path / "output")["boundary_r0_q0_w0.json"]["decisions"]
     assert all(entry["relevance_ground_truth"] is expected for entry in entries)
+    relevance = _records(tmp_path / "output")["relevance_r1.json"]["agents"]
+    assert all(entry["relevance_ground_truth"] is expected for entry in relevance)
 
 
 def test_logging_toggle_suppresses_collection_and_files_on_cached_replay(discovery_environment, tmp_path, monkeypatch):
