@@ -16,7 +16,7 @@ from qcp_adaptive_termination.database import MSchema
 from qcp_adaptive_termination.llm import runner
 from qcp_adaptive_termination.models import AgentRole, CacheMode, Config, DataAgent
 from qcp_adaptive_termination.models.stages import Stage
-from qcp_adaptive_termination.observability import context
+from qcp_adaptive_termination.observability import context, discovery_log
 from qcp_adaptive_termination.pipeline import run_stages
 from qcp_adaptive_termination.stages.discovery import discovery_filter
 
@@ -105,8 +105,13 @@ def discovery_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(runner.Runner, "run", sdk_run)
     monkeypatch.setattr(runner.model_provider, "get_multi_provider", lambda: None)
 
-    def run(output_dir, mode=CacheMode.READ_AND_WRITE, on_failure=None, extra=None):
+    def run(output_dir, mode=CacheMode.READ_AND_WRITE, on_failure=None, extra=None, decision_logging=True):
         registry_utils.load_registry_data.cache_clear()
+        settings = config.model_copy(
+            update={
+                "discovery": config.discovery.model_copy(update={"decision_logging": decision_logging}),
+            }
+        )
         input_file = tmp_path / f"{output_dir.name}.json"
         input_file.write_text(
             json.dumps(
@@ -123,7 +128,7 @@ def discovery_environment(monkeypatch, tmp_path):
 
         async def execute():
             with (
-                context.config_context(config),
+                context.config_context(settings),
                 context.cache_context(tmp_path / "cache", mode),
                 context.logging_context(output_dir),
             ):
@@ -185,9 +190,15 @@ def test_rounds_windows_grouped_agents_and_legacy_cache_replay(discovery_environ
     assert [decision["agent_name"] for decision in window["decisions"]] == ["A1", "A3"]
     assert window["decisions"][0]["is_relevant"] is False
     assert window["decisions"][0]["effective_is_relevant"] is True
-    assert "source A1" in window["prompt"] and "L2=" in window["prompt"]
+    assert "source A1" in window["prompts"]["user"] and "L2=" in window["prompts"]["user"]
     assert first["boundary_r1_q0_w0.json"]["decisions"][1]["already_confirmed"] is True
-    relevance = first["relevance_r1.json"]
+    relevance_log = first["relevance_r1.json"]
+    relevance = relevance_log["agents"]
+    assert set(relevance_log["prompts"]) == {"A2", "A3"}
+    for agent_name, prompt in relevance_log["prompts"].items():
+        assert set(prompt) == {"user"}
+        assert f"table_{agent_name}" in prompt["user"]
+        assert "【Matched queries for this agent】" in prompt["user"]
     assert [(entry["agent_name"], entry["query_ids"]) for entry in relevance] == [("A2", [0, 1]), ("A3", [1])]
     for entry in relevance:
         assert set(entry) == {
@@ -199,13 +210,22 @@ def test_rounds_windows_grouped_agents_and_legacy_cache_replay(discovery_environ
             "covered_aspects",
             "missing_aspects",
         }
-    for entry in first["schema_descriptions.json"]:
+    for entry in first["schema_descriptions.json"]["agents"]:
         assert set(entry) == {"agent_name", "cache_hit", "reasoning", "descriptions"}
+        assert (
+            f"table_{entry['agent_name']}" in first["schema_descriptions.json"]["prompts"][entry["agent_name"]]["user"]
+        )
         assert (
             entry["reasoning"]
             == f"Reasoning for {entry['agent_name']} - discovery-data-agent-schema-description — unchanged."
         )
     summary = first["discovery.json"]
+    assert "prompts" not in summary
+    assert "【Confirmed relevant agents so far】" in first["completeness_r0.json"]["prompts"]["user"]
+    for filename, record in first.items():
+        if filename != "discovery.json":
+            assert isinstance(record["prompts"], dict)
+            assert "prompt" not in record
     assert summary["stop_reason"] == "complete"
     assert summary["final_agents"] == ["A1", "A2", "A3"]
     assert summary["rounds"][0]["queries"][0]["candidates"] == ["A1"]
@@ -271,7 +291,7 @@ def test_decomposer_queries_are_logged_but_only_new_queries_execute(discovery_en
     records = _records(tmp_path / "output")
     decomposer = records["decomposer_r0.json"]
     assert decomposer["queries"] == ["original", "reference"]
-    assert "【Original query】" in decomposer["prompt"]
+    assert "【Original query】" in decomposer["prompts"]["user"]
     assert decomposer["reasoning"]
     rounds = records["discovery.json"]["rounds"]
     assert rounds[0]["queries"][0]["candidates"] == []
@@ -330,3 +350,35 @@ def test_missing_ground_truth_is_distinct_from_empty_reference_set(discovery_env
     run(tmp_path / "output", extra=extra)
     entries = _records(tmp_path / "output")["boundary_r0_q0_w0.json"]["decisions"]
     assert all(entry["relevance_ground_truth"] is expected for entry in entries)
+
+
+def test_logging_toggle_suppresses_collection_and_files_on_cached_replay(discovery_environment, tmp_path, monkeypatch):
+    run, calls, _ = discovery_environment
+    enabled = run(tmp_path / "enabled")
+    previous_calls = len(calls)
+
+    def unexpected_logging(*args, **kwargs):
+        raise AssertionError("Disabled logging must not construct collectors or extract prompts/reasoning")
+
+    monkeypatch.setattr(discovery_log, "DiscoveryLog", unexpected_logging)
+    monkeypatch.setattr(discovery_log, "_call_data", unexpected_logging)
+    disabled = run(tmp_path / "disabled", CacheMode.READ_ONLY_THROW_ON_MISS, decision_logging=False)
+    assert len(calls) == previous_calls
+    assert disabled == enabled
+    assert _records(tmp_path / "disabled") == {}
+    assert (tmp_path / "disabled" / "stderr.log").exists()
+
+
+def test_logging_toggle_does_not_disable_fresh_or_cached_boundary_validation(discovery_environment, tmp_path):
+    run, calls, behavior = discovery_environment
+    behavior["invalid"] = [{"rank": 1, "is_relevant": True}]
+    with pytest.raises(ModelBehaviorError, match="missing=.*A2"):
+        run(tmp_path / "first", decision_logging=False)
+    assert _records(tmp_path / "first") == {}
+    assert calls.count(AgentRole.DISCOVERY_EMBEDDING_BOUNDARY_FINDER) == 1
+
+    previous_calls = len(calls)
+    with pytest.raises(ModelBehaviorError, match="missing=.*A2"):
+        run(tmp_path / "replay", CacheMode.READ_ONLY_THROW_ON_MISS, decision_logging=False)
+    assert len(calls) == previous_calls
+    assert _records(tmp_path / "replay") == {}

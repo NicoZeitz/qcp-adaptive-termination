@@ -8,6 +8,11 @@ agent checks are grouped per round. Every boundary response, including cached
 responses, must decide exactly once for each displayed rank; an invalid response
 aborts discovery. See the [logging specification](docs/discovery-logging-audit.md#vereinbarte-logdateien).
 
+All five LLM log types include a separate `prompts` object. Grouped agent logs
+contain an `agents` array and prompts keyed by agent name. Set
+`discovery.decision_logging: false` to disable all additional discovery JSON
+logs; boundary validation remains mandatory. The default is `true`.
+
 
 
 ## Getting started

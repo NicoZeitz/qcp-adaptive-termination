@@ -24,19 +24,18 @@ def _reasoning(items: Sequence[Mapping[str, Any]]) -> str | None:
     return "\n\n".join(texts) if texts else None
 
 
-def _call_data(result: AgentRunResult[Any], *, include_prompt: bool = False) -> dict[str, Any]:
-    data = {"cache_hit": result.cache_hit, "reasoning": _reasoning(result.continuation_input)}
-    if include_prompt:
-        messages = []
-        for item in result.continuation_input:
-            if item.get("role") != "user":
-                continue
-            content = item.get("content", "")
-            messages.append(
-                content if isinstance(content, str) else "\n".join(block.get("text", "") for block in content)
-            )
-        data["prompt"] = "\n".join(messages)
-    return data
+def _call_data(result: AgentRunResult[Any]) -> dict[str, Any]:
+    messages = []
+    for item in result.continuation_input:
+        if item.get("role") != "user":
+            continue
+        content = item.get("content", "")
+        messages.append(content if isinstance(content, str) else "\n".join(block.get("text", "") for block in content))
+    return {
+        "cache_hit": result.cache_hit,
+        "reasoning": _reasoning(result.continuation_input),
+        "prompts": {"user": "\n".join(messages)},
+    }
 
 
 @dataclass
@@ -46,7 +45,9 @@ class DiscoveryLog:
     output_dir: Path | None
     relevant_agents: frozenset[str] | None = None
     relevance: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
+    relevance_prompts: dict[int, dict[str, Any]] = field(default_factory=dict)
     schema_descriptions: list[dict[str, Any]] = field(default_factory=list)
+    schema_prompts: dict[str, Any] = field(default_factory=dict)
     summary: dict[str, Any] = field(default_factory=lambda: {"rounds": [], "final_agents": [], "stop_reason": None})
 
     def write(self, filename: str, data: Any):
@@ -106,7 +107,7 @@ class DiscoveryLog:
                 entry["effective_is_relevant"] = previous[decision.rank]
             decisions.append(entry)
         data = {
-            **_call_data(result, include_prompt=True),
+            **_call_data(result),
             "decisions": decisions,
             "expand_to_rank": result.output.expand_to_rank,
         }
@@ -115,11 +116,13 @@ class DiscoveryLog:
         self.write(f"boundary_r{round_idx}_q{query_idx}_w{window_idx}.json", data)
 
     def agent_relevance(self, round_idx: int, agent_name: str, query_ids: list[int], result: AgentRunResult[Any]):
+        data = _call_data(result)
+        self.relevance_prompts.setdefault(round_idx, {})[agent_name] = data.pop("prompts")
         self.relevance.setdefault(round_idx, []).append(
             {
                 "agent_name": agent_name,
                 "query_ids": query_ids,
-                **_call_data(result),
+                **data,
                 **result.output.model_dump(mode="json"),
             }
         )
@@ -128,26 +131,38 @@ class DiscoveryLog:
         self.write(
             f"{name}_r{round_idx}.json",
             {
-                **_call_data(result, include_prompt=True),
+                **_call_data(result),
                 **result.output.model_dump(mode="json"),
             },
         )
 
     def schema_description(self, agent_name: str, result: AgentRunResult[Any]):
+        data = _call_data(result)
+        self.schema_prompts[agent_name] = data.pop("prompts")
         self.schema_descriptions.append(
             {
                 "agent_name": agent_name,
-                **_call_data(result),
+                **data,
                 "descriptions": result.output.model_dump(mode="json"),
             }
         )
 
     def flush(self):
         for round_idx, entries in self.relevance.items():
-            self.write(f"relevance_r{round_idx}.json", sorted(entries, key=lambda entry: entry["agent_name"]))
+            self.write(
+                f"relevance_r{round_idx}.json",
+                {
+                    "prompts": dict(sorted(self.relevance_prompts[round_idx].items())),
+                    "agents": sorted(entries, key=lambda entry: entry["agent_name"]),
+                },
+            )
         if self.schema_descriptions:
             self.write(
-                "schema_descriptions.json", sorted(self.schema_descriptions, key=lambda entry: entry["agent_name"])
+                "schema_descriptions.json",
+                {
+                    "prompts": dict(sorted(self.schema_prompts.items())),
+                    "agents": sorted(self.schema_descriptions, key=lambda entry: entry["agent_name"]),
+                },
             )
         self.write("discovery.json", self.summary)
 
@@ -174,7 +189,15 @@ def relevance_ground_truth_context(extra: Mapping[str, Any] | None):
 
 @contextmanager
 def discovery_logging():
-    from qcp_adaptive_termination.observability.context import get_output_dir
+    from qcp_adaptive_termination.observability.context import get_config, get_output_dir
+
+    if not get_config().discovery.decision_logging:
+        token = _current_log.set(None)
+        try:
+            yield None
+        finally:
+            _current_log.reset(token)
+        return
 
     log = DiscoveryLog(get_output_dir(), relevant_agents=_ground_truth.get())
     token = _current_log.set(log)

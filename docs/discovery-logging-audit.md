@@ -1,6 +1,6 @@
 # Discovery-Logging: Bestandsaufnahme und umgesetzte Spezifikation
 
-Stand: 2026-12-01. Die Bestandsaufnahme beschreibt den Code vor der Umsetzung, insbesondere den
+Stand: 2026-12-02. Die Bestandsaufnahme beschreibt den Code vor der Umsetzung, insbesondere den
 standardmäßig konfigurierte `iterative_embedding_filter`, sowie der Quellcode
 der in `uv.lock` festgelegten OpenInference-Instrumentierung (Version 2.5.3).
 Für die Bestandsaufnahme lagen keine Laufzeit-Logs vor. Die abgestimmten
@@ -169,8 +169,8 @@ Die Antworten auf die erste Entscheidungsrunde legen fest:
    einer gemeinsamen JSON-Datei pro Discovery-Runde zusammengefasst, etwa
    `relevance_r0.json`. Pro Agent werden Agentenname, kurze Verweise auf die
    zugeordneten Query-IDs, Cache hit/miss, ausgegebenes Reasoning und das tatsächliche Ergebnis mit
-   `is_relevant`, `covered_aspects`, `missing_aspects` gespeichert. Prompt und
-   Schema werden für diese Prüfungen nicht gespeichert.
+   `is_relevant`, `covered_aspects`, `missing_aspects` gespeichert. Die Agenten
+   stehen unter `agents`; ihre User-Prompts stehen separat im `prompts`-Objekt.
 10. **Completeness-Datei:** Eine JSON-Datei pro Prüfung, etwa
     `completeness_r0.json`, mit Cache hit/miss, User-Prompt (Originalquery,
     Coverage der bisher bestätigten Agenten und fehlgeschlagene Suchqueries),
@@ -182,8 +182,8 @@ Die Antworten auf die erste Entscheidungsrunde legen fest:
 12. **Schema-Beschreibung:** Alle entsprechenden LLM-Aufrufe werden gemeinsam
     in `schema_descriptions.json` gespeichert. Pro Agent: Agentenname, Cache
     hit/miss, ausgegebenes Reasoning und erzeugte Tabellen-/Spalten-/
-    Datenbankbeschreibungen. Der Schema-Prompt wird nicht gespeichert. Die
-    Aufrufe liegen vor den Filterrunden.
+    Datenbankbeschreibungen. Die User-Prompts mit den Schemas stehen separat
+    im `prompts`-Objekt, nach Agentenname getrennt. Die Aufrufe liegen vor den Filterrunden.
 13. **Rundenübersicht:** Eine kleine `discovery.json` enthält Queries und IDs
     pro Runde, tatsächlich zur Einzelprüfung weitergereichte Kandidaten pro
     Query, die am Ende bestätigten Agenten und den Endegrund. Prompts und
@@ -221,9 +221,10 @@ Prüfungen; die gruppierten Dateien werden am Ende der Discovery geschrieben.
 | `schema_descriptions.json` | Alle Schema-Beschreibungsaufrufe | Je Agent: Name, Cache-Treffer, Reasoning, erzeugte Beschreibungen |
 | `discovery.json` | Gesamter Discovery-Lauf | Queries/IDs pro Runde, tatsächliche Kandidaten pro Query, finale Agenten, Endegrund |
 
-Relevance- und Schema-Beschreibungslogs enthalten keinen Prompt beziehungsweise
-kein Schema. In den anderen Detaildateien bezeichnet Prompt ausschließlich den
-gerenderten User-Prompt. Das Reasoning stammt unverändert aus der tatsächlich
+Alle fünf LLM-Logtypen enthalten ein eigenes `prompts`-Objekt. Bei einzelnen
+Aufrufen enthält es `user`; in Relevance- und Schema-Beschreibungslogs enthält
+es je Agent ein Objekt mit `user`. Die Agenteneinträge liegen dort separat
+unter `agents`. Gespeichert wird der gerenderte User-Prompt. Das Reasoning stammt unverändert aus der tatsächlich
 gelieferten SDK-Konversation, auch bei Cache-Treffern. Fehlt lesbares Reasoning,
 bleibt dieser Wert leer (`null`); es wird keine Erklärung erzeugt.
 
@@ -266,14 +267,16 @@ klaren Fehlermeldung ab.
 
 ## Verifikation
 
-Alle 16 Tests der Testsuite bestehen. Die Testsuite prüft
+Alle 18 Tests der Testsuite bestehen. Die Testsuite prüft
 Mehrfachrunden, Fenstererweiterungen, Gruppierung, Query-Zuordnung, Decomposer,
 Schema-Beschreibungen, alte Cache-Payloads ohne Cache-Hit-Feld sowie den Abbruch
 bei fehlenden/doppelten/unbekannten Rängen und die Beendigung paralleler Calls.
 Lint- und Typprüfung für die geänderten Module bestehen ebenfalls.
 Zusätzliche Tests prüfen die Ground-Truth-Zuordnung aus dem normalen Inputpfad,
 fehlende gegenüber leeren Referenzlisten und geänderte Labels bei vollständig
-gecachten LLM-Ergebnissen.
+gecachten LLM-Ergebnissen. Außerdem werden die Prompt-Zuordnung je Agent, die
+vollständige Unterdrückung zusätzlicher Logs und Collector-Aktivität bei
+deaktiviertem Toggle sowie die weiterhin aktive Boundary-Validierung geprüft.
 
 - Ein mehrteiliger Discovery-Lauf lässt sich anhand der JSON-Dateien über
   Runden, Queries, Fenstererweiterungen, Kandidaten und finale Agenten verfolgen.
@@ -283,11 +286,38 @@ gecachten LLM-Ergebnissen.
   Kandidatenauswahl zum Abbruch, auch bei gecachten Antworten.
 - Bei Erweiterungen mit zuvor verworfenen Rängen wird nur die tatsächlich
   gezeigte Teilmenge verlangt; die Lücken in der Rangfolge sind zulässig.
-- Relevanzentscheidungen einer Runde liegen gemeinsam vor und enthalten
-  weder den User-Prompt noch das vollständige Schema.
+- Relevanzentscheidungen einer Runde liegen gemeinsam unter `agents`; die
+  vollständigen User-Prompts sind separat unter `prompts` einklappbar.
 
 Ein ADR ist derzeit nicht erforderlich: Es wurde noch keine schwer umkehrbare
 Architekturentscheidung zwischen tatsächlichen Alternativen getroffen.
+
+## Erweiterung: Prompt-Objekte und Logging-Toggle
+
+Die neue Anforderung hebt die bisherigen Prompt-Ausnahmen für individuelle
+Relevanzprüfungen und Schema-Beschreibungen auf. Prompts sollen überall, wo ein
+LLM-Aufruf protokolliert wird, enthalten sein und in einem eigenen JSON-Objekt
+stehen, damit ein Viewer sie einklappen kann. Alle sechs zusätzlichen
+Discovery-Logtypen sind gemeinsam über einen Toggle steuerbar.
+Diese Erweiterung ist bestätigt und implementiert:
+
+1. **Promptstruktur:** Ein eigenes `prompts`-Objekt pro Datei.
+   Bei einzelnen Calls enthält es `user`; bei gemeinsamen Agentendateien
+   enthält es je Agent ein Objekt mit `user`. Die bisherigen Agentenarrays
+   werden unter `agents` geführt, neben `prompts`.
+2. **Toggle:** `discovery.decision_logging`, standardmäßig `true`,
+   damit das derzeitige Verhalten erhalten bleibt. `false` unterdrückt alle
+   sechs neuen Dateien und die Sammlung ihrer Prompt-/Reasoning-Inhalte. Die
+   verbindliche Boundary-Validierung bleibt immer aktiv.
+3. **Ablaufübersicht:** `discovery.json` bleibt die Ablaufübersicht;
+   die tatsächlichen Prompts stehen in den fünf LLM-Logtypen. Die Übersicht
+   hat keinen eigenen LLM-Aufruf und somit keinen eigenen LLM-Prompt.
+
+Der bisher vereinbarte Promptumfang (gerenderter User-Prompt) bleibt bestehen.
+Die User-Prompts sind aus der SDK-Konversation auch bei alten Cache-Treffern
+verfügbar. Zusätzlich liegen die gerenderten Instructions und User-Messages
+im Runner vor dem Cache-Lookup vor; beide sind Teil des bestehenden Cache-Keys.
+Logging-Metadaten und der Toggle dürfen diesen Key nicht verändern.
 
 ## Cache: gespeicherte Inhalte und Zuordnung
 

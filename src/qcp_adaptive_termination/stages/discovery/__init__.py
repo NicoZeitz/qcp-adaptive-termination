@@ -61,7 +61,7 @@ async def filter_relevant_agents(
     """
     with discovery_logging() as log:
         result = await _filter_relevant_agents(query, data_agents, pre_filter)
-        if log.summary["stop_reason"] is None:
+        if log is not None and log.summary["stop_reason"] is None:
             log.finish([agent.name for agent in result.relevant_data_agents], "filter_disabled")
         return result
 
