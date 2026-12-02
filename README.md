@@ -1,5 +1,13 @@
 # QCP Prototype
 
+## Discovery decision logs
+
+Discovery writes JSON decision logs into the configured output directory, including
+agent names, reasoning, cache hits, and the round/query/window sequence. Individual
+agent checks are grouped per round. Every boundary response, including cached
+responses, must decide exactly once for each displayed rank; an invalid response
+aborts discovery. See the [logging specification](docs/discovery-logging-audit.md#vereinbarte-logdateien).
+
 
 
 ## Getting started

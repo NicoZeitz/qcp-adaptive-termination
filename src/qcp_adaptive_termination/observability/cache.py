@@ -116,12 +116,14 @@ def load_cache_file(cache_file: Path) -> tuple[Any, dict[str, Any] | None]:
 def cached[**Param, RetType](
     mode: CacheMode | None = None,
     ignore_args: set[str] | list[str] | None = None,
+    on_cache_hit: Callable[[], None] | None = None,
 ) -> Callable[[Callable[Param, Awaitable[RetType]]], Callable[Param, Awaitable[RetType]]]:
     """Wrap an async function so its result is cached across calls.
 
     Args:
         mode: cache mode override; uses the active cache's mode when None
         ignore_args: argument names to exclude from the cache key
+        on_cache_hit: observer called when an existing value is reused
 
     Returns:
         A decorator wrapping the async function with cache hit/miss handling
@@ -154,6 +156,8 @@ def cached[**Param, RetType](
             result, found = effective_cache.get(key=arguments)
 
             if found:
+                if on_cache_hit is not None:
+                    on_cache_hit()
                 return cast(RetType, result)
 
             result = await func(*args, **kwargs)

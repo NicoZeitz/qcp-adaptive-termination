@@ -7,7 +7,11 @@ from qcp_adaptive_termination.hooks import HookEvent
 from qcp_adaptive_termination.models import CacheMode, DataAgent
 from qcp_adaptive_termination.models.stages import FilteredRelevantAgents, Stage
 from qcp_adaptive_termination.observability import cache, context, tracing
-from qcp_adaptive_termination.stages.discovery.discovery_filter import filter_by_llm_baseline, iterative_embedding_filter
+from qcp_adaptive_termination.observability.discovery_log import discovery_logging
+from qcp_adaptive_termination.stages.discovery.discovery_filter import (
+    filter_by_llm_baseline,
+    iterative_embedding_filter,
+)
 
 
 @hooks.hook(HookEvent.DISCOVERY_STAGE, stage_context=True)
@@ -55,6 +59,15 @@ async def filter_relevant_agents(
     Returns:
         (FilteredRelevantAgents): the relevant data agents
     """
+    with discovery_logging() as log:
+        result = await _filter_relevant_agents(query, data_agents, pre_filter)
+        if log.summary["stop_reason"] is None:
+            log.finish([agent.name for agent in result.relevant_data_agents], "filter_disabled")
+        return result
+
+
+async def _filter_relevant_agents(query: str, data_agents: list[DataAgent], pre_filter: bool) -> FilteredRelevantAgents:
+    """Run the configured discovery filter inside its logging scope."""
     filter_mode = context.get_config().discovery.filter_mode
 
     if filter_mode == "iterative_embedding_filter" and pre_filter:
@@ -78,9 +91,7 @@ async def filter_relevant_agents(
                 ief_initial_boundary_window_size,
                 ief_max_boundary_window_expansions,
             )
-            logging.info(
-                "Iterative Embedding Filter: %d → %d agents", len(data_agents), len(candidate_data_agents)
-            )
+            logging.info("Iterative Embedding Filter: %d → %d agents", len(data_agents), len(candidate_data_agents))
             tracing.append_to_span_output(
                 {
                     "candidates_after_iterative_embedding_filter": [a.name for a in candidate_data_agents],
@@ -96,9 +107,7 @@ async def filter_relevant_agents(
             },
         ):
             candidate_data_agents = await filter_by_llm_baseline(query, data_agents)
-            logging.info(
-                "Baseline LLM filter: %d → %d agents", len(data_agents), len(candidate_data_agents)
-            )
+            logging.info("Baseline LLM filter: %d → %d agents", len(data_agents), len(candidate_data_agents))
             tracing.append_to_span_output(
                 {
                     "candidates_after_baseline_filter": [a.name for a in candidate_data_agents],
@@ -108,6 +117,4 @@ async def filter_relevant_agents(
     else:
         candidate_data_agents = data_agents
 
-    return FilteredRelevantAgents(
-        data_agents=data_agents, relevant_data_agents=candidate_data_agents, query=query
-    )
+    return FilteredRelevantAgents(data_agents=data_agents, relevant_data_agents=candidate_data_agents, query=query)

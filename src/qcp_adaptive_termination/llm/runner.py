@@ -89,6 +89,8 @@ class AgentRunResult[TResult]:
     """Raw conversation items (``to_input_list()``: reasoning, messages, tool calls/outputs)."""
     usage: Usage
     """Raw SDK token usage for this run (aggregated across requests)."""
+    cache_hit: bool = False
+    """Whether this invocation reused an existing result."""
 
 
 @functools.cache
@@ -153,8 +155,13 @@ async def run_agent[TResult](
     )
 
     output = _get_output_schema(output_type)
+    cache_hit = False
 
-    @cache.cached(mode=cache_mode)
+    def mark_cache_hit():
+        nonlocal cache_hit
+        cache_hit = True
+
+    @cache.cached(mode=cache_mode, on_cache_hit=mark_cache_hit)
     async def compute_value(
         instructions: str,
         input: list[TResponseInputItem],
@@ -208,7 +215,9 @@ async def run_agent[TResult](
             usage=usage,
         )
 
-    agent_input = [*(previous_input or []), *prompts] if render_prompt_after_previous_history else (previous_input or [])
+    agent_input = (
+        [*(previous_input or []), *prompts] if render_prompt_after_previous_history else (previous_input or [])
+    )
     cached = await compute_value(
         instructions,
         input=agent_input,
@@ -247,12 +256,14 @@ async def run_agent[TResult](
         continuation_input=continuation_input,
         output=output,
         usage=cached.usage,
+        cache_hit=cache_hit,
     )
 
     return AgentRunResult(
         output=output,
         continuation_input=continuation_input,
         usage=cached.usage,
+        cache_hit=cache_hit,
     )
 
 
