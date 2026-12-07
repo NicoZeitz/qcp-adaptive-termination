@@ -224,6 +224,8 @@ class Config(BaseModel):
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
 
+    schema_description_mode: Literal["scoped", "unscoped"] = Field(default="scoped", description="Select scoped or unscoped schema-description sidecars for all consumers")
+
     completeness: CompletenessConfig = Field(default_factory=CompletenessConfig, description="Completeness settings")
     execution: ExecutionConfig = Field(default_factory=ExecutionConfig, description="Execution engine limits")
     selection: SelectionConfig = Field(default_factory=SelectionConfig, description="Agent selection settings")

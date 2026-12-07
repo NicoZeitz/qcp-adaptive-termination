@@ -118,6 +118,7 @@ async def iterative_embedding_filter(
                     agent_best[agent_name] = (dist, table_name, col_name)
 
         # Phase B: select candidates per query (parallel)
+        boundary_log = {"round": round_idx, "searches": []}
         boundary_tasks = [
             asyncio.create_task(
                 select_candidates(
@@ -131,6 +132,7 @@ async def iterative_embedding_filter(
                     ief_max_boundary_window_expansions,
                     round_idx=round_idx,
                     query_idx=query_idx,
+                    boundary_log=boundary_log,
                 )
             )
             for query_idx, (q, emb) in enumerate(zip(current_queries, query_embeddings, strict=True))

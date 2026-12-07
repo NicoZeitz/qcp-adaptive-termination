@@ -1,3 +1,5 @@
+schema_description_mode: scoped        # scoped | unscoped: unscoped requires .comments.unscoped.yaml, if scoped is used and no comments.yaml exist, descriptions will be LLM generated
+
 execution:
   replanning_max_attempts: 2
   llm_max_turns: 40

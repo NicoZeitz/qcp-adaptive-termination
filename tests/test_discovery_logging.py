@@ -31,7 +31,7 @@ def discovery_environment(monkeypatch, tmp_path):
     calls = []
     behavior = {"invalid": None, "invalid_query": None, "blocked_query": None, "cancelled": False, "decompose": False}
 
-    def schema_engine(agent):
+    def schema_engine(agent, schema_description_mode):
         schema = MSchema(db_id=agent.name)
         schema.add_table(f"table_{agent.name}")
         schema.add_field(f"table_{agent.name}", "code", "TEXT")
@@ -106,7 +106,7 @@ def discovery_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(runner.model_provider, "get_multi_provider", lambda: None)
 
     def run(output_dir, mode=CacheMode.READ_AND_WRITE, on_failure=None, extra=None, decision_logging=True):
-        registry_utils.load_registry_data.cache_clear()
+        registry_utils._load_registry_data.cache_clear()
         settings = config.model_copy(
             update={
                 "discovery": config.discovery.model_copy(update={"decision_logging": decision_logging}),
@@ -128,6 +128,7 @@ def discovery_environment(monkeypatch, tmp_path):
 
         async def execute():
             with (
+                context.data_context(tmp_path),
                 context.config_context(settings),
                 context.cache_context(tmp_path / "cache", mode),
                 context.logging_context(output_dir),
@@ -142,7 +143,7 @@ def discovery_environment(monkeypatch, tmp_path):
         return asyncio.run(execute())
 
     yield run, calls, behavior
-    registry_utils.load_registry_data.cache_clear()
+    registry_utils._load_registry_data.cache_clear()
 
 
 def _records(output_dir):
@@ -184,6 +185,8 @@ def test_rounds_windows_grouped_agents_and_legacy_cache_replay(discovery_environ
         "completeness_r1.json",
         "schema_descriptions.json",
         "discovery.json",
+        "round_0_boundary_decision.json",
+        "round_1_boundary_decision.json",
     }
     window = first["boundary_r0_q0_w1.json"]
     assert [decision["rank"] for decision in window["decisions"]] == [1, 3]
@@ -224,7 +227,7 @@ def test_rounds_windows_grouped_agents_and_legacy_cache_replay(discovery_environ
     assert "prompts" not in summary
     assert "【Confirmed relevant agents so far】" in first["completeness_r0.json"]["prompts"]["user"]
     for filename, record in first.items():
-        if filename != "discovery.json":
+        if filename != "discovery.json" and not filename.startswith("round_"):
             assert isinstance(record["prompts"], dict)
             assert "prompt" not in record
     assert summary["stop_reason"] == "complete"

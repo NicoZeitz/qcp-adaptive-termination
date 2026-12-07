@@ -1,6 +1,7 @@
 """SQLAlchemy-backed engine that builds an `MSchema` from a live database."""
 
 import os
+from typing import Literal
 
 import yaml
 from llama_index.core import SQLDatabase
@@ -31,6 +32,7 @@ class SchemaEngine(SQLDatabase):
         max_string_length: int = 300,
         mschema: MSchema | None = None,
         db_name: str = "",
+        schema_description_mode: Literal["scoped", "unscoped"] = "scoped",
     ):
         """Initialize the engine, discover tables, and build the MSchema."""
         super().__init__(
@@ -46,6 +48,9 @@ class SchemaEngine(SQLDatabase):
             max_string_length,
         )
 
+        if schema_description_mode not in ("scoped", "unscoped"):
+            raise ValueError(f"Unknown schema description mode: {schema_description_mode!r}")
+        self._schema_description_mode = schema_description_mode
         self._db_name = db_name
         # Dictionary to store table names and their corresponding schema
         self._tables_schemas: dict[
@@ -96,8 +101,10 @@ class SchemaEngine(SQLDatabase):
         return self._inspector.get_pk_constraint(table_name, self._tables_schemas[table_name])["constrained_columns"]
 
     def load_sqlite_comments(self) -> dict:
-        """Load table and field comments from a `.comments.yaml` sidecar, if present."""
+        """Load the selected sidecar; unscoped descriptions never fall back."""
         if self._engine.dialect.name != "sqlite":
+            if self._schema_description_mode == "unscoped":
+                raise ValueError("Unscoped schema descriptions require a SQLite sidecar")
             return {}
         db_path = self._engine.url.database
         if not db_path:
@@ -105,14 +112,21 @@ class SchemaEngine(SQLDatabase):
         if db_path.startswith("file:"):
             db_path = db_path[len("file:") :]
         db_path = os.path.abspath(db_path)
-        comments_path = os.path.splitext(db_path)[0] + ".comments.yaml"
+        suffix = ".comments.unscoped.yaml" if self._schema_description_mode == "unscoped" else ".comments.yaml"
+        comments_path = os.path.splitext(db_path)[0] + suffix
         if not os.path.exists(comments_path):
+            if self._schema_description_mode == "unscoped":
+                raise FileNotFoundError(f"Missing unscoped schema descriptions: {comments_path}")
             return {}
         try:
             with open(comments_path) as f:
                 data = yaml.safe_load(f) or {}
+            if not isinstance(data, dict):
+                raise ValueError("Schema descriptions must be a YAML mapping")
             return data
-        except Exception:
+        except Exception as exc:
+            if self._schema_description_mode == "unscoped":
+                raise ValueError(f"Invalid unscoped schema descriptions: {comments_path}") from exc
             return {}
 
     def get_table_comment(self, table_name: str):
