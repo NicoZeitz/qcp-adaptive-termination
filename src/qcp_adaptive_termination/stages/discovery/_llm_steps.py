@@ -1,8 +1,13 @@
 """LLM call wrappers for the iterative embedding filter."""
 
 import asyncio
+import json
 import logging
+import os
 from collections import Counter
+from pathlib import Path
+from tempfile import mkstemp
+from typing import Any
 
 import numpy as np
 from agents.exceptions import ModelBehaviorError
@@ -13,7 +18,7 @@ from qcp_adaptive_termination.embedding import VectorIndex
 from qcp_adaptive_termination.llm import runner
 from qcp_adaptive_termination.models import AgentRegistryType, AgentRole, DataAgent
 from qcp_adaptive_termination.models.agent import AgentRegistryData
-from qcp_adaptive_termination.observability import tracing
+from qcp_adaptive_termination.observability import context, tracing
 from qcp_adaptive_termination.observability.discovery_log import get_log
 
 # --- Output models ---
@@ -65,6 +70,26 @@ def _validate_boundary_decisions(
         )
 
 
+def write_boundary_log(boundary_log: dict[str, Any]) -> None:
+    """Persist the current round's boundary responses as they arrive."""
+    output_dir = context.get_output_dir()
+    if output_dir is None:
+        return
+    if not context.get_config().discovery.decision_logging:
+        return
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / f"round_{boundary_log['round']}_boundary_decision.json"
+    descriptor, temporary = mkstemp(dir=output_dir, prefix=f".{path.name}.")
+    temporary_path = Path(temporary)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(boundary_log, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
 # --- LLM steps ---
 
 
@@ -96,6 +121,7 @@ async def select_candidates(
     *,
     round_idx: int = 0,
     query_idx: int = 0,
+    boundary_log: dict[str, Any] | None = None,
 ) -> tuple[str, list[str]]:
     """Evaluate a ranked list of agents for one query. Returns (query, candidate_agent_names)."""
     agent_col_hits: dict[str, list[tuple[float, str, str]]] = {}
@@ -106,6 +132,7 @@ async def select_candidates(
 
     agent_best_hit = {name: cols[0] for name, cols in agent_col_hits.items()}
     agents_by_distance = sorted(agent_best_hit.items(), key=lambda x: x[1][0])
+    rank_to_agent = {rank: name for rank, (name, _) in enumerate(agents_by_distance, start=1)}
 
     def _build_ranked_lines(window: list[tuple[str, tuple[float, str, str]]]) -> list[str]:
         lines = []
@@ -132,12 +159,23 @@ async def select_candidates(
         return f"[tail] {len(tail)} agents not shown, L2 range: {min(tail_dists):.4f} to {max(tail_dists):.4f}"
 
     all_ranked_lines = _build_ranked_lines(agents_by_distance)
+    if boundary_log is None:
+        boundary_log = {"round": round_idx, "searches": []}
+    search_log: dict[str, Any] = {
+        "query": query,
+        "ranked_agents": [
+            {"rank": rank, "agent_name": name, "l2_distance": float(hit[0])}
+            for rank, (name, hit) in enumerate(agents_by_distance, start=1)
+        ],
+        "llm_calls": [],
+    }
+    boundary_log["searches"].append(search_log)
+    write_boundary_log(boundary_log)
     current_window_size = min(boundary_window, len(agents_by_distance))
     shown_ranks = list(range(1, current_window_size + 1))
-    rank_to_agent = {rank: name for rank, (name, _) in enumerate(agents_by_distance, start=1)}
     prompt_lines = all_ranked_lines[:current_window_size]
     tail = _tail_line(current_window_size)
-    prompt_lines = prompt_lines + ([tail] if tail else ["[all agents shown — no further agents exist]"])
+    prompt_lines.append(tail or "[all agents shown — no further agents exist]")
 
     logging.info(
         "Iterative Embedding Filter query %r — boundary ranked agents (window=%d/%d):",
@@ -145,8 +183,8 @@ async def select_candidates(
         current_window_size,
         len(agents_by_distance),
     )
-    for line in all_ranked_lines[:current_window_size]:
-        logging.info("  %s", line)
+    for rank, line in enumerate(all_ranked_lines[:current_window_size], start=1):
+        logging.info("  agent_name=%s %s", rank_to_agent[rank], line)
 
     all_decisions: dict[int, bool] = {}
 
@@ -175,11 +213,30 @@ async def select_candidates(
             if d.rank not in all_decisions:
                 all_decisions[d.rank] = d.is_relevant
 
+        decision_records = [
+            {
+                "rank": decision.rank,
+                "agent_name": rank_to_agent.get(decision.rank),
+                "is_relevant": decision.is_relevant,
+                "effective_is_relevant": all_decisions[decision.rank],
+            }
+            for decision in boundary.decisions
+        ]
+        search_log["llm_calls"].append({
+            "expansion": expansion,
+            "window_size": current_window_size,
+            "shown_ranks": shown_ranks,
+            "decisions": decision_records,
+            "expand_to_rank": boundary.expand_to_rank,
+        })
+        write_boundary_log(boundary_log)
+
         logging.info(
-            "Iterative Embedding Filter query %r (expansion=%d): decisions=%s expand_to_rank=%s",
+            "Iterative Embedding Filter round %d query %r (expansion=%d): decisions=%s expand_to_rank=%s",
+            boundary_log["round"],
             query,
             expansion,
-            {r: v for r, v in sorted(all_decisions.items())},
+            decision_records,
             boundary.expand_to_rank,
         )
 

@@ -104,34 +104,38 @@ async def _create_batched(texts: list[str]) -> list[np.ndarray]:
     return embeddings
 
 
-_inflight: dict[str, asyncio.Future[np.ndarray]] = {}
+_inflight: dict[tuple[str, str, str], asyncio.Future[np.ndarray]] = {}
 
 
 async def _create_with_inflight(texts: list[str]) -> list[np.ndarray]:
-    """Create embeddings, sharing in-flight requests for identical texts."""
+    """Share identical requests only within the same model and description mode."""
     loop = asyncio.get_running_loop()
+    config = context.get_config()
+    prefix = (config.schema_description_mode, config.models.embedding)
 
     to_request: list[str] = []
     for text in texts:
-        if text not in _inflight:
+        key = (*prefix, text)
+        if key not in _inflight:
             fut: asyncio.Future[np.ndarray] = loop.create_future()
-            _inflight[text] = fut
+            _inflight[key] = fut
             to_request.append(text)
 
-    futures = [_inflight[text] for text in texts]
+    futures = [_inflight[(*prefix, text)] for text in texts]
 
     if to_request:
         try:
             new_embeddings = await _create_batched(to_request)
             for text, embedding in zip(to_request, new_embeddings, strict=True):
-                _inflight[text].set_result(embedding)
+                _inflight[(*prefix, text)].set_result(embedding)
         except Exception as exc:
             for text in to_request:
-                if text in _inflight and not _inflight[text].done():
-                    _inflight[text].set_exception(exc)
+                key = (*prefix, text)
+                if key in _inflight and not _inflight[key].done():
+                    _inflight[key].set_exception(exc)
         finally:
             for text in to_request:
-                _inflight.pop(text, None)
+                _inflight.pop((*prefix, text), None)
 
     return list(await asyncio.gather(*futures))
 
@@ -145,9 +149,12 @@ async def create(text):
     with tracing.own_span("Embedding", input={"text": text}):
         is_single = not isinstance(text, list)
         texts = [text] if is_single else text
+        config = context.get_config()
+        prefix = ("embedding", config.schema_description_mode, config.models.embedding)
         results = await cache.get_or_compute_batch(
             texts,
             _create_with_inflight,
+            cache_key=lambda item: (*prefix, item),
         )
 
         for t, tokens in zip(texts, _num_tokens_from_string(texts), strict=True):
