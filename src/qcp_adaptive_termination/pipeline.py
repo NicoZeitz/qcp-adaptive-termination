@@ -20,6 +20,7 @@ from qcp_adaptive_termination.models.stages import (
     SynthesizedResult,
 )
 from qcp_adaptive_termination.observability import cache, context
+from qcp_adaptive_termination.observability.discovery_log import relevance_ground_truth_context
 
 _InputType = CollaborativeQueryAnswering | FilteredRelevantAgents | DraftedQueryPlan | CollaborativeQueryAnsweringResult
 _OutputType = FilteredRelevantAgents | DraftedQueryPlan | CollaborativeQueryAnsweringResult | SynthesizedResult
@@ -140,11 +141,12 @@ async def run_stages(
     if start_stage.order > end_stage.order:
         raise ValueError("start_stage must be <= end_stage")
 
-    data, _extra = load_input(input_file)
+    data, extra = load_input(input_file)
 
     if start_stage.order <= Stage.DISCOVERY.order <= end_stage.order:
         data = cast(CollaborativeQueryAnswering, data)
-        data = await stages.discovery_stage(data.query, data.data_agents)
+        with relevance_ground_truth_context(extra):
+            data = await stages.discovery_stage(data.query, data.data_agents)
 
     if start_stage.order <= Stage.PLANNING.order <= end_stage.order:
         data = cast(FilteredRelevantAgents, data)

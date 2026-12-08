@@ -27,7 +27,7 @@ DATASET_DIR="${BASE_DATASET_DIR}/${DATASET_NAME}"
 DATA_DIR="${DATASET_DIR}"
 INPUT_DIR="${DATASET_DIR}/dataset/_meta/input"
 ############################################################ RUN SETUP ############################################################
-RUN_NAME="evaluate_discovery_wikidata_DeepSeek-V4-Flash-0731"
+RUN_NAME="ief_mfr_10_tcpa_3_ibws_50_mbwe_3_deepseek-v4-flash-0731"
 
 # write stdout and stderr to log files (in addition to printing to console)
 mkdir -p "${BASE_LOG_DIR}/${DATASET_NAME}/${RUN_NAME}"

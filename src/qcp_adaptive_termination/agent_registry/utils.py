@@ -3,7 +3,8 @@
 import asyncio
 import logging
 from collections.abc import Callable
-from typing import Any, overload
+from pathlib import Path
+from typing import Any, Literal, overload
 
 from async_lru import alru_cache
 from pydantic import BaseModel, Field, create_model
@@ -20,6 +21,8 @@ from qcp_adaptive_termination.models import (
     DataAgent,
     TableDescription,
 )
+from qcp_adaptive_termination.observability import context
+from qcp_adaptive_termination.observability.discovery_log import get_log
 
 
 def _missing_comments(
@@ -96,9 +99,15 @@ def _create_database_description_model(
     return create_model("DatabaseDescriptionModel", **schema_dict)
 
 
-def _load_schema_engine(data_agent: DataAgent) -> SchemaEngine:
+def _load_schema_engine(
+    data_agent: DataAgent, schema_description_mode: Literal["scoped", "unscoped"] = "scoped"
+) -> SchemaEngine:
     """Create a SchemaEngine for the given data agent."""
-    return SchemaEngine(database.get_database_engine(data_agent), db_name=data_agent.name)
+    return SchemaEngine(
+        database.get_database_engine(data_agent),
+        db_name=data_agent.name,
+        schema_description_mode=schema_description_mode,
+    )
 
 
 @hooks.hook(HookEvent.DISCOVERY_DATA_AGENT_SCHEMA_DESCRIPTION)
@@ -114,16 +123,17 @@ async def _describe_schema_via_llm(
     DatabaseDescriptionModel = _create_database_description_model(
         schema_engine, missing_tables, missing_fields, db_missing
     )
-    result: Any = (
-        await runner.run_llm(
-            role=AgentRole.DISCOVERY_DATA_AGENT_SCHEMA_DESCRIPTION,
-            agent_name=data_agent.name,
-            prompt_parameters={
-                "m_schema_without_comments": m_schema_without_comments,
-            },
-            output_type=DatabaseDescriptionModel,
-        )
-    ).output
+    run_result = await runner.run_llm(
+        role=AgentRole.DISCOVERY_DATA_AGENT_SCHEMA_DESCRIPTION,
+        agent_name=data_agent.name,
+        prompt_parameters={
+            "m_schema_without_comments": m_schema_without_comments,
+        },
+        output_type=DatabaseDescriptionModel,
+    )
+    if log := get_log():
+        log.schema_description(data_agent.name, run_result)
+    result: Any = run_result.output
 
     missing_fields_set = set(missing_fields)
     for table_name, table_info in schema_engine.mschema.tables.items():
@@ -143,14 +153,33 @@ async def _describe_schema_via_llm(
         schema_engine.mschema.database_comment = result.database_description
 
 
-@alru_cache(maxsize=None)
 @hooks.hook(HookEvent.DISCOVERY_LOAD_REGISTRY_DATA)
 async def load_registry_data(data_agent: DataAgent) -> AgentRegistryData:
     """Load and build the registry data for a data agent."""
-    schema_engine = await asyncio.to_thread(_load_schema_engine, data_agent)
+    data_dir = context.get_data_dir()
+    if data_dir is None:
+        raise RuntimeError("data_dir context not set. Use data_context() or pipeline_context(data_dir=...).")
+    resolved_path = str((Path(data_dir) / data_agent.path).resolve())
+    mode = context.get_config().schema_description_mode
+    return await _load_registry_data(data_agent, mode, resolved_path)
+
+
+@alru_cache(maxsize=None)
+async def _load_registry_data(
+    data_agent: DataAgent, schema_description_mode: Literal["scoped", "unscoped"], resolved_path: str
+) -> AgentRegistryData:
+    """Cache registry data by agent, selected descriptions, and absolute database path."""
+    resolved_agent = data_agent.model_copy(update={"path": resolved_path})
+    schema_engine = await asyncio.to_thread(_load_schema_engine, resolved_agent, schema_description_mode)
 
     missing_tables, missing_fields, db_missing = _missing_comments(schema_engine.mschema)
     needs_llm = missing_tables or missing_fields or db_missing
+
+    if schema_description_mode == "unscoped" and needs_llm:
+        raise ValueError(
+            f"Incomplete unscoped schema descriptions for {resolved_path}: "
+            f"missing tables={missing_tables}, columns={missing_fields}, database={db_missing}"
+        )
 
     if needs_llm:
         logging.debug(f"{data_agent.name} Missing comments detected, invoking LLM for database description")

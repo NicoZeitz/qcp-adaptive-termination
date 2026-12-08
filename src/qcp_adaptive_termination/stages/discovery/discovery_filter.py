@@ -9,6 +9,7 @@ import qcp_adaptive_termination.embedding as embedding
 from qcp_adaptive_termination.embedding import VectorIndex
 from qcp_adaptive_termination.models import DataAgent
 from qcp_adaptive_termination.observability import tracing
+from qcp_adaptive_termination.observability.discovery_log import get_log
 
 from ._llm_steps import (
     QueryCompletenessResult,
@@ -26,6 +27,10 @@ async def filter_by_llm_baseline(
 ) -> list[DataAgent]:
     """Baseline: one parallel LLM call per agent schema, no embedding guidance."""
     semaphore = asyncio.Semaphore(5)
+    log = get_log()
+    if log is not None:
+        log.start_round(0, [query])
+        log.candidates([(query, [agent.name for agent in data_agents])])
 
     async def _check_with_semaphore(agent: DataAgent) -> tuple[DataAgent, bool]:
         async with semaphore:
@@ -33,6 +38,8 @@ async def filter_by_llm_baseline(
 
     results = await asyncio.gather(*[_check_with_semaphore(a) for a in data_agents])
     relevant = [agent for agent, is_relevant in results if is_relevant]
+    if log is not None:
+        log.finish([agent.name for agent in relevant], "baseline_complete")
     logging.info("Baseline filter: kept %d / %d agents", len(relevant), len(data_agents))
     return relevant
 
@@ -54,6 +61,7 @@ async def iterative_embedding_filter(
       D: one agent-relevance LLM call per unique candidate agent (parallel)
       E: one query-completeness call → is_complete + new queries for next round
     """
+    log = get_log()
     agent_data = await agent_registry.load(data_agents)
 
     col_entries: list[tuple[str, str, str]] = []
@@ -69,6 +77,8 @@ async def iterative_embedding_filter(
 
     if not col_entries:
         logging.warning("Iterative Embedding Filter: no column embeddings, returning all agents")
+        if log is not None:
+            log.finish([agent.name for agent in data_agents], "no_column_embeddings")
         return data_agents
 
     col_embeddings = await embedding.create(col_descriptions)
@@ -86,9 +96,12 @@ async def iterative_embedding_filter(
     current_queries: list[str] = [query]
     failed_queries: list[tuple[str, str]] = []
     all_tried_queries: set[str] = {query}
+    stop_reason = "round_limit"
 
     for round_idx in range(ief_max_filter_rounds):
         round_label = f"round {round_idx}"
+        if log is not None:
+            log.start_round(round_idx, current_queries)
         logging.info(
             "Iterative Embedding Filter round %d: %d queries: %s",
             round_idx,
@@ -105,13 +118,34 @@ async def iterative_embedding_filter(
                     agent_best[agent_name] = (dist, table_name, col_name)
 
         # Phase B: select candidates per query (parallel)
-        boundary_results: list[tuple[str, list[str]]] = await asyncio.gather(*[
-            select_candidates(
-                q, emb, vector_index, agent_data, selected_set,
-                ief_top_cols_per_agent, ief_initial_boundary_window_size, ief_max_boundary_window_expansions,
+        boundary_log = {"round": round_idx, "searches": []}
+        boundary_tasks = [
+            asyncio.create_task(
+                select_candidates(
+                    q,
+                    emb,
+                    vector_index,
+                    agent_data,
+                    selected_set,
+                    ief_top_cols_per_agent,
+                    ief_initial_boundary_window_size,
+                    ief_max_boundary_window_expansions,
+                    round_idx=round_idx,
+                    query_idx=query_idx,
+                    boundary_log=boundary_log,
+                )
             )
-            for q, emb in zip(current_queries, query_embeddings, strict=True)
-        ])
+            for query_idx, (q, emb) in enumerate(zip(current_queries, query_embeddings, strict=True))
+        ]
+        try:
+            boundary_results: list[tuple[str, list[str]]] = await asyncio.gather(*boundary_tasks)
+        except BaseException:
+            for task in boundary_tasks:
+                task.cancel()
+            await asyncio.gather(*boundary_tasks, return_exceptions=True)
+            raise
+        if log is not None:
+            log.candidates(boundary_results)
 
         # Phase C: group by agent and by query
         agent_to_queries: dict[str, list[str]] = defaultdict(list)
@@ -137,6 +171,7 @@ async def iterative_embedding_filter(
                     "Iterative Embedding Filter round %d: no candidates found for sub-queries — stopping",
                     round_idx,
                 )
+                stop_reason = "no_candidates_for_subqueries"
                 break
             logging.info(
                 "Iterative Embedding Filter round %d: no candidates found — running decomposer",
@@ -144,15 +179,27 @@ async def iterative_embedding_filter(
             )
             new_queries = await try_decompose(query, failed_queries, all_tried_queries, round_idx)
             if new_queries is None:
+                stop_reason = "decomposer_no_new_queries"
                 break
             current_queries = new_queries
             continue
 
         # Phase D: agent-relevance check per candidate (parallel)
-        agent_results = await asyncio.gather(*[
-            agent_relevance(name, sqs, query, agent_data, semaphore, round_label)
-            for name, sqs in agent_to_queries.items()
-        ])
+        agent_results = await asyncio.gather(
+            *[
+                agent_relevance(
+                    name,
+                    sqs,
+                    query,
+                    agent_data,
+                    semaphore,
+                    round_label,
+                    round_idx=round_idx,
+                    query_ids=[idx for idx, q in enumerate(current_queries) if q in sqs],
+                )
+                for name, sqs in agent_to_queries.items()
+            ]
+        )
 
         newly_confirmed: set[str] = set()
         for name, is_relevant, covered, missing in agent_results:
@@ -161,6 +208,8 @@ async def iterative_embedding_filter(
                 selected_set.add(name)
                 agent_coverage[name] = (covered, missing)
                 newly_confirmed.add(name)
+        if log is not None:
+            log.confirmed(selected_order)
 
         already_failed = {q for q, _ in failed_queries}
         for q, agents in query_to_agents.items():
@@ -179,6 +228,7 @@ async def iterative_embedding_filter(
                     "Iterative Embedding Filter round %d: nothing confirmed for sub-queries — stopping",
                     round_idx,
                 )
+                stop_reason = "nothing_confirmed_for_subqueries"
                 break
             logging.info(
                 "Iterative Embedding Filter round %d: nothing confirmed yet — running decomposer",
@@ -186,13 +236,14 @@ async def iterative_embedding_filter(
             )
             new_queries = await try_decompose(query, failed_queries, all_tried_queries, round_idx)
             if new_queries is None:
+                stop_reason = "decomposer_no_new_queries"
                 break
             current_queries = new_queries
             continue
 
         # Phase E: check if coverage is complete
         agg: QueryCompletenessResult = await query_completeness(
-            query, selected_order, agent_coverage, failed_queries, round_label
+            query, selected_order, agent_coverage, failed_queries, round_label, round_idx=round_idx
         )
         logging.info(
             "Iterative Embedding Filter round %d: is_complete=%s data_not_available=%s queries=%s",
@@ -203,6 +254,7 @@ async def iterative_embedding_filter(
         )
 
         if agg.is_complete or agg.data_not_available:
+            stop_reason = "complete" if agg.is_complete else "data_not_available"
             break
 
         current_queries = [q for q in agg.queries if q and q not in all_tried_queries] if agg.queries else []
@@ -214,10 +266,13 @@ async def iterative_embedding_filter(
             )
             new_queries = await try_decompose(query, failed_queries, all_tried_queries, round_idx)
             if new_queries is None:
+                stop_reason = "decomposer_no_new_queries"
                 break
             current_queries = new_queries
 
     filtered = [agent_map[name] for name in selected_order if name in agent_map]
+    if log is not None:
+        log.finish([agent.name for agent in filtered], stop_reason)
     l2_scores = {name: round(float(dist), 4) for name, (dist, _, _) in agent_best.items()}
 
     logging.info(

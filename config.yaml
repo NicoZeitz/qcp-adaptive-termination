@@ -1,3 +1,5 @@
+schema_description_mode: scoped        # scoped | unscoped: unscoped requires .comments.unscoped.yaml, if scoped is used and no comments.yaml exist, descriptions will be LLM generated
+
 execution:
   replanning_max_attempts: 2
   llm_max_turns: 40
@@ -9,6 +11,7 @@ execution:
 
 discovery:
   filter_mode: iterative_embedding_filter   # llm_baseline | iterative_embedding_filter
+  decision_logging: true                   # write additional discovery decision JSON logs
   ief_max_filter_rounds: 10
   ief_top_cols_per_agent: 3
   ief_initial_boundary_window_size: 50 
@@ -113,13 +116,23 @@ models:
   costs:
     "openai/text-embedding-3-large":   # USD per 1M tokens
       embedding: 0.13
-    "university/unsloth/DeepSeek-V4-Flash-0731":
-      input: 0.14
-      cached_input: 0.014
-      cache_write: 0.14
-      output: 0.28
+    "openrouter/deepseek/deepseek-v4.1-flash-1017":
+      input: 0.036
+      cached_input: null
+      cache_write: null
+      output: 0.50
     "openrouter/deepseek/deepseek-v4-flash-0731":
       input: 0.14
       cached_input: 0.014
       cache_write: 0.14
       output: 0.28
+    "university/unsloth/DeepSeek-V4-Flash-0731":
+      input: 0.14
+      cached_input: 0.014
+      cache_write: 0.14
+      output: 0.28
+    "openrouter/anthropic/claude-opus-5.5":
+      input: 4.00
+      cached_input: null
+      cache_write: null
+      output: 20.00

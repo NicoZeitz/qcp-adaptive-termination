@@ -83,6 +83,11 @@ class Cache:
 
     def cache_file_for_key(self, key: Any) -> Path:
         """Return the cache file path for a key."""
+        from qcp_adaptive_termination.observability.context import get_config
+
+        # Keep existing scoped caches usable while isolating every unscoped stage.
+        if get_config().schema_description_mode == "unscoped":
+            key = {"schema_description_mode": "unscoped", "key": key}
         key_bytes = orjson.dumps(key, default=_key_default, option=orjson.OPT_SORT_KEYS)
         hash = xxhash.xxh3_128_hexdigest(key_bytes)
         return self.folder / f"{hash}.pkl"
@@ -116,12 +121,14 @@ def load_cache_file(cache_file: Path) -> tuple[Any, dict[str, Any] | None]:
 def cached[**Param, RetType](
     mode: CacheMode | None = None,
     ignore_args: set[str] | list[str] | None = None,
+    on_cache_hit: Callable[[], None] | None = None,
 ) -> Callable[[Callable[Param, Awaitable[RetType]]], Callable[Param, Awaitable[RetType]]]:
     """Wrap an async function so its result is cached across calls.
 
     Args:
         mode: cache mode override; uses the active cache's mode when None
         ignore_args: argument names to exclude from the cache key
+        on_cache_hit: observer called when an existing value is reused
 
     Returns:
         A decorator wrapping the async function with cache hit/miss handling
@@ -154,6 +161,8 @@ def cached[**Param, RetType](
             result, found = effective_cache.get(key=arguments)
 
             if found:
+                if on_cache_hit is not None:
+                    on_cache_hit()
                 return cast(RetType, result)
 
             result = await func(*args, **kwargs)
@@ -168,12 +177,15 @@ def cached[**Param, RetType](
 async def get_or_compute_batch[T, R](
     items: list[T],
     batch_fn: Callable[[list[T]], Awaitable[list[R]]],
+    *,
+    cache_key: Callable[[T], Any] | None = None,
 ) -> list[R]:
     """Return cached results for items, computing and storing only the misses.
 
     Args:
         items: the items to resolve
         batch_fn: computes results for a set of missing items
+        cache_key: optional cache identity, separate from the input passed to batch_fn
 
     Returns:
         A list of results aligned with `items`, in the same order
@@ -189,7 +201,7 @@ async def get_or_compute_batch[T, R](
     miss_items: list[T] = []
 
     for i, item in enumerate(items):
-        cached_value, found = cache_instance.get(key=item)
+        cached_value, found = cache_instance.get(key=cache_key(item) if cache_key else item)
         if found:
             results.append(cached_value)
         else:
@@ -200,7 +212,7 @@ async def get_or_compute_batch[T, R](
     if miss_items:
         miss_results = await batch_fn(miss_items)
         for idx, item, result in zip(miss_indices, miss_items, miss_results, strict=True):
-            cache_instance.store(key=item, value=result)
+            cache_instance.store(key=cache_key(item) if cache_key else item, value=result)
             results[idx] = result
 
     return cast(list[R], results)
