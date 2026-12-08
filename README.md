@@ -1,20 +1,5 @@
 # QCP Prototype
 
-## Discovery decision logs
-
-Discovery writes JSON decision logs into the configured output directory, including
-agent names, reasoning, cache hits, and the round/query/window sequence. Individual
-agent checks are grouped per round. Every boundary response, including cached
-responses, must decide exactly once for each displayed rank; an invalid response
-aborts discovery. See the [logging specification](docs/discovery-logging-audit.md#agreed-log-files).
-
-All five LLM log types include a separate `prompts` object. Grouped agent logs
-contain an `agents` array and prompts keyed by agent name. Set
-`discovery.decision_logging: false` to disable all additional discovery JSON
-logs; boundary validation remains mandatory. The default is `true`.
-
-
-
 ## Getting started
 
 To make it easy for you to get started with GitLab, here's a list of recommended next steps.
