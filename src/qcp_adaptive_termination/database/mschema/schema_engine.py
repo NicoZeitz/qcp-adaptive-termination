@@ -1,6 +1,9 @@
 """SQLAlchemy-backed engine that builds an `MSchema` from a live database."""
 
+import copy
 import os
+import tempfile
+from pathlib import Path
 from typing import Literal
 
 import yaml
@@ -82,6 +85,7 @@ class SchemaEngine(SQLDatabase):
             self._usable_tables = all_tables
 
         self._dialect = engine.dialect.name
+        self._mschema_to_table_name: dict[str, str] = {}
         self._sqlite_comments = self.load_sqlite_comments()
         db_comment = self._sqlite_comments.get("__database__", "") if self._engine.dialect.name == "sqlite" else ""
         if mschema is not None:
@@ -90,11 +94,106 @@ class SchemaEngine(SQLDatabase):
             self._mschema = MSchema(db_id=db_name, schema=schema)
             self._mschema.database_comment = db_comment
             self.init_mschema()
+        self._initialize_mschema_table_names()
 
     @property
     def mschema(self) -> MSchema:
         """Return M-Schema"""
         return self._mschema
+
+    @property
+    def comments_path(self) -> Path | None:
+        """Return the active SQLite comments sidecar path, when applicable."""
+        if self._engine.dialect.name != "sqlite":
+            return None
+        db_path = self._engine.url.database
+        if not db_path:
+            return None
+        if db_path.startswith("file:"):
+            db_path = db_path[len("file:") :]
+        suffix = ".comments.unscoped.yaml" if self._schema_description_mode == "unscoped" else ".comments.yaml"
+        return Path(os.path.splitext(os.path.abspath(db_path))[0] + suffix)
+
+    def _qualified_table_name(self, table_name: str) -> str:
+        """Return the table identifier used by MSchema."""
+        schema_name = self._tables_schemas[table_name]
+        if (
+            self._engine.dialect.name == "mysql"
+            and schema_name == self._db_name
+            or self._engine.dialect.name == "postgresql"
+            and schema_name == "public"
+        ):
+            return table_name
+        return f"{schema_name}.{table_name}"
+
+    def _initialize_mschema_table_names(self) -> None:
+        """Map qualified MSchema table identifiers back to raw database names."""
+        for table_name in self._tables_schemas:
+            qualified = self._qualified_table_name(table_name)
+            if qualified in self._mschema.tables:
+                self._mschema_to_table_name[qualified] = table_name
+            elif table_name in self._mschema.tables:
+                self._mschema_to_table_name[table_name] = table_name
+
+    def sidecar_table_name(self, mschema_table_name: str) -> str:
+        """Return the raw table key used in a SQLite comments sidecar."""
+        return self._mschema_to_table_name.get(mschema_table_name, mschema_table_name)
+
+    def persist_sqlite_comments(
+        self,
+        *,
+        database_comment: str | None = None,
+        table_comments: dict[str, str] | None = None,
+        column_comments: dict[str, dict[str, str]] | None = None,
+    ) -> None:
+        """Merge generated comments and atomically persist the SQLite sidecar.
+
+        Existing non-empty values and unknown keys are retained so interrupted
+        generation can safely resume without overwriting curated documentation.
+        """
+        comments_path = self.comments_path
+        if comments_path is None:
+            return
+
+        comments = copy.deepcopy(self._sqlite_comments)
+
+        def set_missing(mapping: dict, key: str, value: str | None) -> None:
+            if value and not mapping.get(key):
+                mapping[key] = value
+
+        set_missing(comments, "__database__", database_comment)
+        table_comments = table_comments or {}
+        column_comments = column_comments or {}
+        for mschema_table_name in table_comments.keys() | column_comments.keys():
+            table_name = self.sidecar_table_name(mschema_table_name)
+            existing = comments.get(table_name)
+            if isinstance(existing, dict):
+                table_entry = existing
+            else:
+                table_entry = {}
+                if isinstance(existing, str) and existing:
+                    table_entry["__table__"] = existing
+                comments[table_name] = table_entry
+            set_missing(table_entry, "__table__", table_comments.get(mschema_table_name))
+            for column_name, description in column_comments.get(mschema_table_name, {}).items():
+                set_missing(table_entry, column_name, description)
+
+        comments_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary_name = tempfile.mkstemp(
+            prefix=f".{comments_path.name}.", suffix=".tmp", dir=comments_path.parent
+        )
+        temporary_path = Path(temporary_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                yaml.safe_dump(comments, file, allow_unicode=True, sort_keys=False)
+                file.flush()
+                os.fsync(file.fileno())
+            temporary_path.chmod(0o664)
+            temporary_path.replace(comments_path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+
+        self._sqlite_comments = comments
 
     def get_pk_constraint(self, table_name: str) -> list[str]:
         """Return the primary key columns for a table."""
@@ -106,20 +205,15 @@ class SchemaEngine(SQLDatabase):
             if self._schema_description_mode == "unscoped":
                 raise ValueError("Unscoped schema descriptions require a SQLite sidecar")
             return {}
-        db_path = self._engine.url.database
-        if not db_path:
+        comments_path = self.comments_path
+        if comments_path is None:
             return {}
-        if db_path.startswith("file:"):
-            db_path = db_path[len("file:") :]
-        db_path = os.path.abspath(db_path)
-        suffix = ".comments.unscoped.yaml" if self._schema_description_mode == "unscoped" else ".comments.yaml"
-        comments_path = os.path.splitext(db_path)[0] + suffix
-        if not os.path.exists(comments_path):
+        if not comments_path.exists():
             if self._schema_description_mode == "unscoped":
                 raise FileNotFoundError(f"Missing unscoped schema descriptions: {comments_path}")
             return {}
         try:
-            with open(comments_path) as f:
+            with comments_path.open() as f:
                 data = yaml.safe_load(f) or {}
             if not isinstance(data, dict):
                 raise ValueError("Schema descriptions must be a YAML mapping")
@@ -238,15 +332,8 @@ class SchemaEngine(SQLDatabase):
             table_comment = self.get_table_comment(table_name)
             table_comment = "" if table_comment is None else table_comment.strip()
             schema_name = self._tables_schemas[table_name]
-            if (
-                self._engine.dialect.name == "mysql"
-                and schema_name == self._db_name
-                or self._engine.dialect.name == "postgresql"
-                and schema_name == "public"
-            ):
-                table_with_schema = table_name
-            else:
-                table_with_schema = schema_name + "." + table_name
+            table_with_schema = self._qualified_table_name(table_name)
+            self._mschema_to_table_name[table_with_schema] = table_name
             pks = self.get_pk_constraint(table_name)
             fks = self.get_foreign_keys(table_name)
             fields = self._inspector.get_columns(table_name, schema=schema_name)

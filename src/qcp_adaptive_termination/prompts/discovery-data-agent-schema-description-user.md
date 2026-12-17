@@ -1,1 +1,8 @@
-{{m_schema_without_comments}}
+【Database identity】
+{{database_identity}}
+
+【Task】
+{{description_task}}
+
+【Schema context】
+{{schema_context}}
