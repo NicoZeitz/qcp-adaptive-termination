@@ -24,7 +24,7 @@ from qcp_adaptive_termination.models import (
 from qcp_adaptive_termination.observability import context
 from qcp_adaptive_termination.observability.discovery_log import get_log
 
-_SCHEMA_DESCRIPTION_BATCH_SIZE = 50
+_SCHEMA_DESCRIPTION_BATCH_SIZE = 10
 _SCHEMA_DESCRIPTION_SEMAPHORE: asyncio.Semaphore | None = None
 _SCHEMA_DESCRIPTION_LOOP: asyncio.AbstractEventLoop | None = None
 
@@ -220,6 +220,12 @@ async def _describe_schema_via_llm(
         identity_path = str(comments_path) if comments_path is not None else data_agent.path
         database_identity = f"{data_agent.name} ({identity_path})"
         logged_schema_batch = False
+        print(
+            f"[schema-comments] {database_identity}: starting/resuming with "
+            f"{len(missing_tables)} tables, {len(missing_fields)} columns, "
+            f"database_description={'yes' if db_missing else 'no'}",
+            flush=True,
+        )
 
         async def run_batch(
             *,
@@ -264,7 +270,13 @@ async def _describe_schema_via_llm(
                     column_comments=column_comments,
                 )
 
-        for table_name, table_info in schema_engine.mschema.tables.items():
+        pending_tables = [
+            table_name
+            for table_name in schema_engine.mschema.tables
+            if table_name in missing_table_set or table_name in missing_columns_by_table
+        ]
+        for table_index, table_name in enumerate(pending_tables, start=1):
+            table_info = schema_engine.mschema.tables[table_name]
             missing_columns = missing_columns_by_table.get(table_name, [])
             column_batches = _chunks(missing_columns)
             if not column_batches and table_name in missing_table_set:
@@ -275,6 +287,12 @@ async def _describe_schema_via_llm(
                 context_columns = column_batch or list(table_info["fields"])[:_SCHEMA_DESCRIPTION_BATCH_SIZE]
                 schema_context = schema_engine.mschema.single_table_mschema(
                     table_name, selected_columns=[name.lower() for name in context_columns]
+                )
+                print(
+                    f"[schema-comments] {database_identity}: table {table_index}/{len(pending_tables)} "
+                    f"{table_name!r}, batch {batch_index + 1}/{len(column_batches)}, "
+                    f"columns={len(column_batch)}, table_description={'yes' if include_table else 'no'}",
+                    flush=True,
                 )
                 result = await run_batch(
                     task=(
@@ -314,6 +332,11 @@ async def _describe_schema_via_llm(
                     table_info["comment"] = generated_table_comments[table_name]
                 for column_name, description in generated_column_comments.get(table_name, {}).items():
                     table_info["fields"][column_name]["comment"] = description
+                print(
+                    f"[schema-comments] {database_identity}: persisted table {table_name!r}, "
+                    f"batch {batch_index + 1}/{len(column_batches)} to {identity_path}",
+                    flush=True,
+                )
 
         if db_missing:
             descriptions = [
@@ -326,6 +349,12 @@ async def _describe_schema_via_llm(
                 summaries = []
                 final_level = len(description_batches) == 1
                 for batch_index, description_batch in enumerate(description_batches):
+                    print(
+                        f"[schema-comments] {database_identity}: database summary level {level + 1}, "
+                        f"batch {batch_index + 1}/{len(description_batches)}, "
+                        f"items={len(description_batch)}, final={'yes' if final_level else 'no'}",
+                        flush=True,
+                    )
                     result = await run_batch(
                         task=(
                             "Write the final concise description of the whole database."
@@ -352,6 +381,12 @@ async def _describe_schema_via_llm(
 
             persist(database_comment=database_description)
             schema_engine.mschema.database_comment = database_description
+            print(
+                f"[schema-comments] {database_identity}: persisted database description to {identity_path}",
+                flush=True,
+            )
+
+        print(f"[schema-comments] {database_identity}: complete", flush=True)
 
 
 @hooks.hook(HookEvent.DISCOVERY_LOAD_REGISTRY_DATA)
