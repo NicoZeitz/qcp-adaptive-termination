@@ -50,7 +50,6 @@ async def iterative_embedding_filter(
     ief_max_filter_rounds: int,
     ief_top_cols_per_agent: int,
     ief_initial_boundary_window_size: int,
-    ief_max_boundary_window_expansions: int,
 ) -> list[DataAgent]:
     """Parallel queue-based filter with semantic boundary finding.
 
@@ -129,7 +128,6 @@ async def iterative_embedding_filter(
                     selected_set,
                     ief_top_cols_per_agent,
                     ief_initial_boundary_window_size,
-                    ief_max_boundary_window_expansions,
                     round_idx=round_idx,
                     query_idx=query_idx,
                     boundary_log=boundary_log,

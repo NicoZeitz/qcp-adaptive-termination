@@ -217,9 +217,6 @@ class DiscoveryConfig(BaseModel):
     ief_max_filter_rounds: int = Field(default=10, description="Maximum number of filter rounds")
     ief_top_cols_per_agent: int = Field(default=3, description="Top columns to consider per agent")
     ief_initial_boundary_window_size: int = Field(default=50, description="Initial boundary window size")
-    ief_max_boundary_window_expansions: int = Field(
-        default=3, description="Maximum number of boundary window expansions"
-    )
 
 
 class Config(BaseModel):
@@ -227,7 +224,9 @@ class Config(BaseModel):
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid", frozen=True)
 
-    schema_description_mode: Literal["scoped", "unscoped"] = Field(default="scoped", description="Select scoped or unscoped schema-description sidecars for all consumers")
+    schema_description_mode: Literal["scoped", "unscoped"] = Field(
+        default="scoped", description="Select scoped or unscoped schema-description sidecars for all consumers"
+    )
 
     completeness: CompletenessConfig = Field(default_factory=CompletenessConfig, description="Completeness settings")
     execution: ExecutionConfig = Field(default_factory=ExecutionConfig, description="Execution engine limits")

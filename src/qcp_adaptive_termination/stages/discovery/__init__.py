@@ -82,7 +82,6 @@ async def _filter_relevant_agents(query: str, data_agents: list[DataAgent], pre_
             ief_max_filter_rounds = context.get_config().discovery.ief_max_filter_rounds
             ief_top_cols_per_agent = context.get_config().discovery.ief_top_cols_per_agent
             ief_initial_boundary_window_size = context.get_config().discovery.ief_initial_boundary_window_size
-            ief_max_boundary_window_expansions = context.get_config().discovery.ief_max_boundary_window_expansions
 
             candidate_data_agents = await iterative_embedding_filter(
                 query,
@@ -90,7 +89,6 @@ async def _filter_relevant_agents(query: str, data_agents: list[DataAgent], pre_
                 ief_max_filter_rounds,
                 ief_top_cols_per_agent,
                 ief_initial_boundary_window_size,
-                ief_max_boundary_window_expansions,
             )
             logging.info("Iterative Embedding Filter: %d → %d agents", len(data_agents), len(candidate_data_agents))
             tracing.append_to_span_output(

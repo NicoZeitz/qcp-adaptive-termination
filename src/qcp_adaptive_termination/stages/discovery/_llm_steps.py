@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from collections import Counter
+from itertools import count
 from pathlib import Path
 from tempfile import mkstemp
 from typing import Any
@@ -117,13 +118,12 @@ async def select_candidates(
     selected_set: set[str],
     top_cols_per_agent: int,
     boundary_window: int,
-    max_expansions: int,
     *,
     round_idx: int = 0,
     query_idx: int = 0,
     boundary_log: dict[str, Any] | None = None,
 ) -> tuple[str, list[str]]:
-    """Evaluate a ranked list of agents for one query. Returns (query, candidate_agent_names)."""
+    """Evaluate a ranking, expanding until the LLM stops or all agents have been shown."""
     agent_col_hits: dict[str, list[tuple[float, str, str]]] = {}
     for (agent_name, table_name, col_name), dist in vector_index.search_all(query_embedding):
         cols = agent_col_hits.setdefault(agent_name, [])
@@ -188,7 +188,7 @@ async def select_candidates(
 
     all_decisions: dict[int, bool] = {}
 
-    for expansion in range(max_expansions + 1):
+    for expansion in count():
         result = await runner.run_llm(
             role=AgentRole.DISCOVERY_EMBEDDING_BOUNDARY_FINDER,
             prompt_parameters={
@@ -241,14 +241,6 @@ async def select_candidates(
         )
 
         if boundary.expand_to_rank is None or boundary.expand_to_rank <= current_window_size:
-            break
-        if expansion == max_expansions:
-            logging.warning(
-                "Iterative Embedding Filter query %r: expand_to_rank=%d still requested after %d expansions — stopping",
-                query,
-                boundary.expand_to_rank,
-                max_expansions,
-            )
             break
         if current_window_size >= len(agents_by_distance):
             break

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import numpy as np
+import pytest
 
 from qcp_adaptive_termination.embedding import VectorIndex
 from qcp_adaptive_termination.models import DataAgent
@@ -46,7 +47,7 @@ def test_boundary_log_records_ties_expansions_and_ignored_revisions(monkeypatch,
     boundary_log = {"round": 4, "searches": []}
     with caplog.at_level("INFO"):
         result = asyncio.run(_llm_steps.select_candidates(
-            "query", np.array([0.0, 0.0]), index, registry, {"A9"}, 1, 2, 1,
+            "query", np.array([0.0, 0.0]), index, registry, {"A9"}, 1, 2,
             boundary_log=boundary_log,
         ))
     assert result == ("query", ["A7"])
@@ -85,9 +86,9 @@ def test_boundary_log_retains_parallel_searches_and_replaces_previous_run(monkey
     async def run():
         boundary_log = {"round": 2, "searches": []}
         return await asyncio.gather(
-            _llm_steps.select_candidates("first", np.array([0.0]), index, registry, set(), 1, 2, 0,
+            _llm_steps.select_candidates("first", np.array([0.0]), index, registry, set(), 1, 2,
                                          boundary_log=boundary_log),
-            _llm_steps.select_candidates("second", np.array([1.0]), index, registry, set(), 1, 2, 0,
+            _llm_steps.select_candidates("second", np.array([1.0]), index, registry, set(), 1, 2,
                                          boundary_log=boundary_log),
         )
 
@@ -122,7 +123,7 @@ def test_iterative_filter_logs_each_round_with_its_own_ranking(monkeypatch, tmp_
         _llm_steps.QueryCompletenessResult(is_complete=False, data_not_available=False, queries=["second"]),
         _llm_steps.QueryCompletenessResult(is_complete=True, data_not_available=False, queries=[]),
     ]))
-    result = asyncio.run(discovery_filter.iterative_embedding_filter("first", agents, 3, 1, 3, 0))
+    result = asyncio.run(discovery_filter.iterative_embedding_filter("first", agents, 3, 1, 3))
     assert [agent.name for agent in result] == ["A9", "A7"]
     for number, query, name in [(0, "first", "A9"), (1, "second", "A7")]:
         saved = json.loads((tmp_path / f"round_{number}_boundary_decision.json").read_text())
@@ -132,3 +133,37 @@ def test_iterative_filter_logs_each_round_with_its_own_ranking(monkeypatch, tmp_
         assert decision["rank"] == 1
         assert decision["agent_name"] == name
         assert decision["is_relevant"] is True
+
+
+@pytest.mark.parametrize("final_target,expected_count", [(None, 5), (5, 5), (0, 5), (100, 6)])
+def test_boundary_expands_beyond_three_and_stops_on_llm_or_full_ranking(
+    monkeypatch, tmp_path, final_target, expected_count
+):
+    names = [f"A{i}" for i in range(1, 7)]
+    registry = _registry(names)
+    index = VectorIndex.build([
+        ((name, "items", "value"), np.array([float(i)]))
+        for i, name in enumerate(names)
+    ])
+    responses = AsyncMock(side_effect=[
+        _response(
+            [(rank, True) for rank in range(1, size + 1)],
+            expand_to_rank=size + 1 if size < 5 else final_target,
+        )
+        for size in range(1, expected_count + 1)
+    ])
+    monkeypatch.setattr(_llm_steps.runner, "run_llm", responses)
+    monkeypatch.setattr(_llm_steps.context, "get_output_dir", lambda: tmp_path)
+    boundary_log = {"round": 0, "searches": []}
+
+    result = asyncio.run(_llm_steps.select_candidates(
+        "query", np.array([0.0]), index, registry, set(), 1, 1,
+        boundary_log=boundary_log,
+    ))
+
+    assert result == ("query", names[:expected_count])
+    assert responses.await_count == expected_count
+    saved = json.loads((tmp_path / "round_0_boundary_decision.json").read_text())
+    calls = saved["searches"][0]["llm_calls"]
+    assert [call["expansion"] for call in calls] == list(range(expected_count))
+    assert [call["window_size"] for call in calls] == list(range(1, expected_count + 1))

@@ -16,7 +16,6 @@ discovery:
   ief_max_filter_rounds: 10
   ief_top_cols_per_agent: 3
   ief_initial_boundary_window_size: 50 
-  ief_max_boundary_window_expansions: 3
 
 selection:
   strategy: posterior                  # random | embedding | count | distinct_count | hll_sketch | theta_sketch | min_hash | posterior
