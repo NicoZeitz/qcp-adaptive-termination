@@ -1,0 +1,1 @@
+Select every available data agent whose database schema could contribute to answering the query or any required part of it, including filters and joins. Assess all supplied schemas. Include overlapping sources when they are relevant. Return only names from the supplied agent list, with each name at most once. If no schema is relevant, return an empty list.

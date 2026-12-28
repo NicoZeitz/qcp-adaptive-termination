@@ -8,6 +8,7 @@ from qcp_adaptive_termination.models import CacheMode, DataAgent
 from qcp_adaptive_termination.models.stages import FilteredRelevantAgents, Stage
 from qcp_adaptive_termination.observability import cache, context, tracing
 from qcp_adaptive_termination.observability.discovery_log import discovery_logging
+from qcp_adaptive_termination.stages.discovery.baselines import filter_by_embedding_top_k, filter_by_single_llm
 from qcp_adaptive_termination.stages.discovery.discovery_filter import (
     filter_by_llm_baseline,
     iterative_embedding_filter,
@@ -114,6 +115,10 @@ async def _filter_relevant_agents(query: str, data_agents: list[DataAgent], pre_
                     "filtered_out_count": len(data_agents) - len(candidate_data_agents),
                 }
             )
+    elif filter_mode == "single_llm":
+        candidate_data_agents = await filter_by_single_llm(query, data_agents)
+    elif filter_mode == "embedding_top_k":
+        candidate_data_agents = await filter_by_embedding_top_k(query, data_agents)
     else:
         candidate_data_agents = data_agents
 

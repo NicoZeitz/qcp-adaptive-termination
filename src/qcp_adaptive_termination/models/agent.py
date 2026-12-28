@@ -80,6 +80,7 @@ class AgentRole(StrEnum):
     DISCOVERY_DATA_AGENT_SCHEMA_DESCRIPTION = "discovery-data-agent-schema-description"
     DISCOVERY_DATA_AGENT_RELEVANCE = "discovery-data-agent-relevance"
     DISCOVERY_BASELINE_FILTER = "discovery-baseline-filter"
+    DISCOVERY_SINGLE_LLM_FILTER = "discovery-single-llm-filter"
     DISCOVERY_EMBEDDING_BOUNDARY_FINDER = "discovery-embedding-boundary-finder"
     DISCOVERY_ITERATIVE_EMBEDDING_FILTER_AGENT_RELEVANCE = "discovery-iterative-embedding-filter-agent-relevance"
     DISCOVERY_ITERATIVE_EMBEDDING_FILTER_QUERY_COMPLETENESS = "discovery-iterative-embedding-filter-query-completeness"

@@ -205,11 +205,14 @@ class DiscoveryConfig(BaseModel):
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="forbid")
 
-    filter_mode: Literal["llm_baseline", "iterative_embedding_filter"] = Field(
+    filter_mode: Literal["llm_baseline", "single_llm", "embedding_top_k", "iterative_embedding_filter"] = Field(
         default="iterative_embedding_filter",
         description="Discovery filter to run",
     )
     decision_logging: bool = Field(default=True, description="Write additional discovery decision JSON logs")
+    top_k_fraction: float = Field(
+        default=0.10, gt=0, le=1, description="Fraction of available agents selected by embedding top-k"
+    )
 
     ief_max_filter_rounds: int = Field(default=10, description="Maximum number of filter rounds")
     ief_top_cols_per_agent: int = Field(default=3, description="Top columns to consider per agent")

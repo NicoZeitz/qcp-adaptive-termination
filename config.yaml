@@ -10,7 +10,8 @@ execution:
   schema_alignment_agent_limit: 1000
 
 discovery:
-  filter_mode: iterative_embedding_filter   # llm_baseline | iterative_embedding_filter
+  filter_mode: iterative_embedding_filter   # llm_baseline | single_llm | embedding_top_k | iterative_embedding_filter
+  top_k_fraction: 0.10                    # fraction selected by the embedding_top_k baseline
   decision_logging: true                   # write additional discovery decision JSON logs
   ief_max_filter_rounds: 10
   ief_top_cols_per_agent: 3
@@ -99,6 +100,9 @@ models:
       # the discarded real call, not by disabling reasoning.
       reasoning_effort: "high"
     discovery-baseline-filter:
+      model: "university/unsloth/DeepSeek-V4-Flash-0731"
+      reasoning_effort: "high"
+    discovery-single-llm-filter:
       model: "university/unsloth/DeepSeek-V4-Flash-0731"
       reasoning_effort: "high"
     discovery-embedding-boundary-finder:
