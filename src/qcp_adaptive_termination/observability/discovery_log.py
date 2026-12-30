@@ -94,6 +94,8 @@ class DiscoveryLog:
         previous: dict[int, bool],
         selected: set[str],
         error: str | None = None,
+        *,
+        attempt: int = 0,
     ):
         decisions = []
         for decision in result.output.decisions:
@@ -111,12 +113,14 @@ class DiscoveryLog:
             decisions.append(entry)
         data = {
             **_call_data(result),
+            "attempt": attempt,
             "decisions": decisions,
             "expand_to_rank": result.output.expand_to_rank,
         }
         if error is not None:
             data["validation_error"] = error
-        self.write(f"boundary_r{round_idx}_q{query_idx}_w{window_idx}.json", data)
+        suffix = f"_a{attempt}" if attempt else ""
+        self.write(f"boundary_r{round_idx}_q{query_idx}_w{window_idx}{suffix}.json", data)
 
     def agent_relevance(self, round_idx: int, agent_name: str, query_ids: list[int], result: AgentRunResult[Any]):
         data = _call_data(result)

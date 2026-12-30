@@ -189,25 +189,62 @@ async def select_candidates(
     all_decisions: dict[int, bool] = {}
 
     for expansion in count():
-        result = await runner.run_llm(
-            role=AgentRole.DISCOVERY_EMBEDDING_BOUNDARY_FINDER,
-            prompt_parameters={
-                "query": query,
-                "ranked_agents": "\n".join(prompt_lines),
-            },
-            output_type=BoundaryResult,
-        )
-        boundary = result.output
-        try:
-            _validate_boundary_decisions(boundary, shown_ranks, rank_to_agent, query)
-        except ModelBehaviorError as exc:
+        ranked_agents = "\n".join(prompt_lines)
+        for attempt in range(3):
+            result = await runner.run_llm(
+                role=AgentRole.DISCOVERY_EMBEDDING_BOUNDARY_FINDER,
+                prompt_parameters={
+                    "query": query,
+                    "ranked_agents": ranked_agents,
+                },
+                output_type=BoundaryResult,
+            )
+            boundary = result.output
+            try:
+                _validate_boundary_decisions(boundary, shown_ranks, rank_to_agent, query)
+            except ModelBehaviorError as exc:
+                if log := get_log():
+                    log.boundary(
+                        round_idx, query_idx, expansion, result, rank_to_agent, all_decisions,
+                        selected_set, str(exc), attempt=attempt,
+                    )
+                search_log["llm_calls"].append({
+                    "expansion": expansion,
+                    "attempt": attempt,
+                    "window_size": current_window_size,
+                    "shown_ranks": shown_ranks,
+                    "decisions": [
+                        {
+                            "rank": decision.rank,
+                            "agent_name": rank_to_agent.get(decision.rank),
+                            "is_relevant": decision.is_relevant,
+                            "effective_is_relevant": all_decisions.get(decision.rank),
+                        }
+                        for decision in boundary.decisions
+                    ],
+                    "expand_to_rank": boundary.expand_to_rank,
+                    "validation_error": str(exc),
+                })
+                write_boundary_log(boundary_log)
+                logging.warning(
+                    "Boundary attempt %d/3 failed validation: %s", attempt + 1, exc
+                )
+                if attempt == 2:
+                    raise
+                # Change the prompt/cache key so a cached invalid answer cannot repeat unchanged.
+                ranked_agents = (
+                    "\n".join(prompt_lines)
+                    + f"\n\nCorrection attempt {attempt + 1}: the previous response was invalid. {exc}\n"
+                    + f"Return exactly one decision for each of these ranks: {shown_ranks}. "
+                    + "Return the complete decisions list, with no duplicates or other ranks."
+                )
+                continue
             if log := get_log():
                 log.boundary(
-                    round_idx, query_idx, expansion, result, rank_to_agent, all_decisions, selected_set, str(exc)
+                    round_idx, query_idx, expansion, result, rank_to_agent, all_decisions,
+                    selected_set, attempt=attempt,
                 )
-            raise
-        if log := get_log():
-            log.boundary(round_idx, query_idx, expansion, result, rank_to_agent, all_decisions, selected_set)
+            break
 
         for d in boundary.decisions:
             if d.rank not in all_decisions:
@@ -224,6 +261,7 @@ async def select_candidates(
         ]
         search_log["llm_calls"].append({
             "expansion": expansion,
+            "attempt": attempt,
             "window_size": current_window_size,
             "shown_ranks": shown_ranks,
             "decisions": decision_records,

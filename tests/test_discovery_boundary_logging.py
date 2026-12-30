@@ -167,3 +167,51 @@ def test_boundary_expands_beyond_three_and_stops_on_llm_or_full_ranking(
     calls = saved["searches"][0]["llm_calls"]
     assert [call["expansion"] for call in calls] == list(range(expected_count))
     assert [call["window_size"] for call in calls] == list(range(1, expected_count + 1))
+
+
+@pytest.mark.parametrize("invalid_kind", ["missing", "duplicate", "unexpected"])
+@pytest.mark.parametrize("failed_attempts", [1, 2])
+def test_boundary_retries_invalid_ranks_without_accepting_their_decisions(
+    monkeypatch, tmp_path, invalid_kind, failed_attempts
+):
+    names = ["A1", "A2", "A3", "A4", "A5", "A51"]
+    registry = _registry(names)
+    index = VectorIndex.build([
+        ((name, "items", "value"), np.array([float(i)]))
+        for i, name in enumerate(names)
+    ])
+    invalid = [(rank, rank == 1) for rank in range(1, 7)]
+    if invalid_kind == "missing":
+        invalid.pop()  # The reported failure: rank 6 maps to A51.
+    elif invalid_kind == "duplicate":
+        invalid.append((6, True))
+    else:
+        invalid.append((99, True))
+    responses = AsyncMock(side_effect=[
+        *[_response(invalid, expand_to_rank=999) for _ in range(failed_attempts)],
+        _response([(rank, rank == 6) for rank in range(1, 7)]),
+    ])
+    monkeypatch.setattr(_llm_steps.runner, "run_llm", responses)
+    monkeypatch.setattr(_llm_steps.context, "get_output_dir", lambda: tmp_path)
+
+    result = asyncio.run(_llm_steps.select_candidates(
+        "query", np.array([0.0]), index, registry, set(), 1, 6,
+    ))
+
+    assert result == ("query", ["A51"])
+    assert responses.await_count == failed_attempts + 1
+    prompts = [call.kwargs["prompt_parameters"]["ranked_agents"] for call in responses.await_args_list]
+    assert len(set(prompts)) == len(prompts)
+    assert "[1, 2, 3, 4, 5, 6]" in prompts[1]
+    if invalid_kind == "missing":
+        assert "missing={6: 'A51'}" in prompts[1]
+    saved = json.loads((tmp_path / "round_0_boundary_decision.json").read_text())
+    attempts = saved["searches"][0]["llm_calls"]
+    assert [call["attempt"] for call in attempts] == list(range(failed_attempts + 1))
+    assert all("validation_error" in call for call in attempts[:-1])
+    assert "validation_error" not in attempts[-1]
+    assert all(call["expansion"] == 0 for call in attempts)
+    assert all(
+        decision["effective_is_relevant"] is None
+        for call in attempts[:-1] for decision in call["decisions"]
+    )

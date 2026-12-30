@@ -29,7 +29,10 @@ def discovery_environment(monkeypatch, tmp_path):
         discovery={"ief_initial_boundary_window_size": 2},
     )
     calls = []
-    behavior = {"invalid": None, "invalid_query": None, "blocked_query": None, "cancelled": False, "decompose": False}
+    behavior = {
+        "invalid": None, "invalid_query": None, "invalid_remaining": None,
+        "blocked_query": None, "cancelled": False, "decompose": False,
+    }
 
     def schema_engine(agent, schema_description_mode):
         schema = MSchema(db_id=agent.name)
@@ -63,7 +66,13 @@ def discovery_environment(monkeypatch, tmp_path):
                 except asyncio.CancelledError:
                     behavior["cancelled"] = True
                     raise
-            if behavior["invalid"] is not None and behavior["invalid_query"] in (None, query):
+            if (
+                behavior["invalid"] is not None
+                and behavior["invalid_query"] in (None, query)
+                and behavior["invalid_remaining"] != 0
+            ):
+                if behavior["invalid_remaining"] is not None:
+                    behavior["invalid_remaining"] -= 1
                 payload = {"decisions": behavior["invalid"], "expand_to_rank": None}
             elif query == "original" and behavior["decompose"]:
                 payload = {"decisions": [{"rank": rank, "is_relevant": False} for rank in ranks]}
@@ -269,15 +278,28 @@ def test_rounds_windows_grouped_agents_and_legacy_cache_replay(discovery_environ
         ),
     ],
 )
-def test_invalid_boundary_aborts_fresh_and_cached_without_retry(discovery_environment, tmp_path, decisions, error):
+def test_invalid_boundary_aborts_after_bounded_retries_fresh_and_cached(
+    discovery_environment, tmp_path, decisions, error
+):
     run, calls, behavior = discovery_environment
     behavior["invalid"] = decisions
     with pytest.raises(ModelBehaviorError, match=error):
         run(tmp_path / "first")
-    assert calls.count(AgentRole.DISCOVERY_EMBEDDING_BOUNDARY_FINDER) == 1
+    assert calls.count(AgentRole.DISCOVERY_EMBEDDING_BOUNDARY_FINDER) == 3
     assert AgentRole.DISCOVERY_ITERATIVE_EMBEDDING_FILTER_AGENT_RELEVANCE not in calls
     records = _records(tmp_path / "first")
     assert "validation_error" in records["boundary_r0_q0_w0.json"]
+    for attempt in (1, 2):
+        record = records[f"boundary_r0_q0_w0_a{attempt}.json"]
+        assert record["attempt"] == attempt
+        assert "validation_error" in record
+    attempts = records["round_0_boundary_decision.json"]["searches"][0]["llm_calls"]
+    assert [call["attempt"] for call in attempts] == [0, 1, 2]
+    assert all("validation_error" in call for call in attempts)
+    assert all(
+        decision["effective_is_relevant"] is None
+        for call in attempts for decision in call["decisions"]
+    )
     assert records["discovery.json"]["stop_reason"] == "failed"
     assert records["discovery.json"]["final_agents"] == []
 
@@ -286,6 +308,31 @@ def test_invalid_boundary_aborts_fresh_and_cached_without_retry(discovery_enviro
         run(tmp_path / "replay", CacheMode.READ_ONLY_THROW_ON_MISS)
     assert len(calls) == previous_calls
     assert _records(tmp_path / "replay")["boundary_r0_q0_w0.json"]["cache_hit"] is True
+    assert _records(tmp_path / "replay")["boundary_r0_q0_w0_a2.json"]["cache_hit"] is True
+
+
+def test_boundary_recovers_after_missing_rank_and_replays_all_attempts(discovery_environment, tmp_path):
+    run, calls, behavior = discovery_environment
+    behavior["invalid"] = [{"rank": 1, "is_relevant": True}]
+    behavior["invalid_remaining"] = 1
+    result = run(tmp_path / "first")
+    assert [agent.name for agent in result.relevant_data_agents] == ["A1", "A2", "A3"]
+    assert calls.count(AgentRole.DISCOVERY_EMBEDDING_BOUNDARY_FINDER) == 5
+    records = _records(tmp_path / "first")
+    first = records["boundary_r0_q0_w0.json"]
+    repaired = records["boundary_r0_q0_w0_a1.json"]
+    assert "validation_error" in first
+    assert "validation_error" not in repaired
+    assert [decision["rank"] for decision in repaired["decisions"]] == [1, 2]
+    assert first["prompts"] != repaired["prompts"]
+    assert records["discovery.json"]["stop_reason"] == "complete"
+
+    previous_calls = len(calls)
+    replay = run(tmp_path / "replay", CacheMode.READ_ONLY_THROW_ON_MISS)
+    assert replay.relevant_data_agents == result.relevant_data_agents
+    assert len(calls) == previous_calls
+    assert _without_cache_hit(_records(tmp_path / "replay")) == _without_cache_hit(records)
+    assert _records(tmp_path / "replay")["boundary_r0_q0_w0_a1.json"]["cache_hit"] is True
 
 
 def test_decomposer_queries_are_logged_but_only_new_queries_execute(discovery_environment, tmp_path):
@@ -394,7 +441,7 @@ def test_logging_toggle_does_not_disable_fresh_or_cached_boundary_validation(dis
     with pytest.raises(ModelBehaviorError, match="missing=.*A2"):
         run(tmp_path / "first", decision_logging=False)
     assert _records(tmp_path / "first") == {}
-    assert calls.count(AgentRole.DISCOVERY_EMBEDDING_BOUNDARY_FINDER) == 1
+    assert calls.count(AgentRole.DISCOVERY_EMBEDDING_BOUNDARY_FINDER) == 3
 
     previous_calls = len(calls)
     with pytest.raises(ModelBehaviorError, match="missing=.*A2"):
