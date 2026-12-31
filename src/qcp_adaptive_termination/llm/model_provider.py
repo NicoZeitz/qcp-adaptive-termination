@@ -3,6 +3,9 @@
 import json
 import logging
 import os
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 import httpx
@@ -17,6 +20,32 @@ from openai import AsyncOpenAI
 from qcp_adaptive_termination.observability import context
 
 _multi_provider: MultiProvider | None = None
+_model_call_context: ContextVar[tuple[str, str, int] | None] = ContextVar(
+    "model_call_context", default=None
+)
+
+
+@contextmanager
+def model_call_context(agent_name: str, model: str, attempt: int) -> Generator[None]:
+    """Identify raw responses even when multiple agents call the provider concurrently."""
+    token = _model_call_context.set((agent_name, model, attempt))
+    try:
+        yield
+    finally:
+        _model_call_context.reset(token)
+
+
+async def _log_model_response(response: Response) -> None:
+    """Log the complete provider body before SDK parsing or transport normalization."""
+    if "text/event-stream" in response.headers.get("content-type", ""):
+        return
+    await response.aread()
+    agent_name, model, attempt = _model_call_context.get() or ("unknown", "unknown", 1)
+    logging.log(
+        logging.INFO if response.is_success else logging.WARNING,
+        "[LLM raw response] agent=%s model=%s attempt=%d status=%d body=%s",
+        agent_name, model, attempt, response.status_code, response.text,
+    )
 
 
 def _is_valid_json(text: str) -> bool:
@@ -48,6 +77,7 @@ def _decoded_headers(headers: httpx.Headers) -> httpx.Headers:
         cleaned.pop(name, None)
     return cleaned
 
+
 def get_multi_provider() -> MultiProvider:
     """Return the lazily-initialized MultiProvider."""
     global _multi_provider
@@ -69,6 +99,7 @@ class _vLlmTransport(AsyncBaseTransport):
         await self._modify_request(request)
 
         response = await self._inner.handle_async_request(request)
+        await _log_model_response(response)
 
         if not response.is_success:
             return response
@@ -110,8 +141,7 @@ class _vLlmTransport(AsyncBaseTransport):
 
         request_json["temperature"] = 0.0
 
-        # thinking_mode needs to be disabled for correct output,
-        # otherwise it will return output in reasoning, which breaks openai sdk
+        # Enable thinking only when requested. Reasoning alone is not a final SDK output.
         thinking_enabled = "reasoning_effort" in request_json and request_json["reasoning_effort"] != "none"
 
         request_json["chat_template_kwargs"] = {
@@ -169,6 +199,7 @@ class _OpenRouterTransport(AsyncBaseTransport):
     async def handle_async_request(self, request: Request) -> Response:
         await self._modify_request(request)
         response = await self._inner.handle_async_request(request)
+        await _log_model_response(response)
 
         if response.is_success and "application/json" in response.headers.get("content-type", ""):
             await response.aread()
@@ -205,19 +236,21 @@ class _OpenRouterTransport(AsyncBaseTransport):
 
         reasoning_effort = body.pop("reasoning_effort", None)
 
-        extra_body = body.get("extra_body") or {}
+        # extra_body is an OpenAI client argument; on the wire its fields are top-level.
+        extra_body = body.pop("extra_body", None) or {}
+        for name, value in extra_body.items():
+            body.setdefault(name, value)
 
-        if reasoning_effort and reasoning_effort != "none":
-            extra_body.setdefault("reasoning", {})["enabled"] = True
+        if reasoning_effort is not None:
+            reasoning = body.setdefault("reasoning", {})
+            reasoning["enabled"] = reasoning_effort != "none"
+            reasoning["effort"] = reasoning_effort
 
         provider_only_env = os.getenv("OPENROUTER_PROVIDER_ONLY")
         allow_fallbacks = os.getenv("OPENROUTER_ALLOW_FALLBACKS", "false").lower() != "false"
         if provider_only_env:
             providers = [p.strip() for p in provider_only_env.split(",") if p.strip()]
-            extra_body["provider"] = {"only": providers, "allow_fallbacks": allow_fallbacks}
-
-        if extra_body:
-            body["extra_body"] = extra_body
+            body["provider"] = {"only": providers, "allow_fallbacks": allow_fallbacks}
 
         # Mirror reasoning_content for multi-turn continuations
         for message in body.get("messages", []) or []:
@@ -251,7 +284,7 @@ def _add_provider(
     elif prefix.upper() == "OPENROUTER":
         http_client = AsyncClient(transport=_OpenRouterTransport())
     else:
-        http_client = AsyncClient()
+        http_client = AsyncClient(event_hooks={"response": [_log_model_response]})
     client = AsyncOpenAI(
         base_url=base_url,
         api_key=api_key or "not-required",

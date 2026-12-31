@@ -155,7 +155,7 @@ class ExecutionConfig(BaseModel):
     )
     llm_max_retries: int = Field(
         default=2,
-        description="LLM SDK retries for transient network errors before raising.",
+        description="LLM retries for transient network errors and single-turn calls without final output.",
     )
     llm_timeout: int = Field(
         default=60,

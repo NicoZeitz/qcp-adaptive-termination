@@ -18,7 +18,7 @@ from agents import (
     ToolsToFinalOutputFunction,
     TResponseInputItem,
 )
-from agents.exceptions import ModelBehaviorError
+from agents.exceptions import MaxTurnsExceeded, ModelBehaviorError
 from agents.run_config import DEFAULT_MAX_TURNS
 from agents.usage import Usage
 from openai.types.shared import Reasoning
@@ -193,21 +193,48 @@ async def run_agent[TResult](
 
         logging.debug("Running agent: %s", display_name)
 
-        try:
-            async with _AGENT_SEMAPHORE:
-                result = await Runner.run(
-                    agent,
-                    input,
-                    context=context,
-                    max_turns=max_turns or obs_context.get_config().execution.llm_max_turns or DEFAULT_MAX_TURNS,
-                    run_config=RunConfig(model_provider=model_provider.get_multi_provider()),
+        execution = obs_context.get_config().execution
+        turn_limit = max_turns or execution.llm_max_turns or DEFAULT_MAX_TURNS
+        max_attempts = 1 + execution.llm_max_retries if turn_limit == 1 and not tools else 1
+        usage = Usage()
+        attempt = 1
+        while True:
+            try:
+                with model_provider.model_call_context(display_name, model, attempt):
+                    async with _AGENT_SEMAPHORE:
+                        result = await Runner.run(
+                            agent,
+                            input,
+                            context=context,
+                            max_turns=turn_limit,
+                            run_config=RunConfig(model_provider=model_provider.get_multi_provider()),
+                        )
+                break
+            except MaxTurnsExceeded as exc:
+                if exc.run_data is not None:
+                    usage.add(exc.run_data.context_wrapper.usage)
+                if attempt >= max_attempts:
+                    logging.error(
+                        "[LLM] agent=%s model=%s attempt=%d/%d failed: %s; see [LLM raw response]",
+                        display_name, model, attempt, max_attempts, exc,
+                    )
+                    raise
+                logging.warning(
+                    "[LLM] agent=%s model=%s attempt=%d/%d returned no final output; "
+                    "retrying the single-turn call; see [LLM raw response]",
+                    display_name, model, attempt, max_attempts,
                 )
-        except ModelBehaviorError as e:
-            logging.error("Model behavior error: %s", e)
-            raise e
+                await asyncio.sleep(2 ** min(attempt - 1, 3))
+                attempt += 1
+            except ModelBehaviorError as exc:
+                logging.error(
+                    "[LLM] agent=%s model=%s attempt=%d failed: %s; see [LLM raw response]",
+                    display_name, model, attempt, exc,
+                )
+                raise
 
         final_output = _SerializedModel.wrap(cast(TResult, result.final_output))
-        usage = result.context_wrapper.usage
+        usage.add(result.context_wrapper.usage)
 
         return AgentRunResult(
             output=final_output,
